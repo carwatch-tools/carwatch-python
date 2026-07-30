@@ -30,18 +30,14 @@ def test_availability_example_data(
     assert bool(result["lab_value_available"]) is lab_value_available
 
 
-def test_availability_example_data_can_be_imputed():
+def test_availability_example_data_requires_upstream_time_resolution():
     data_dir = Path(__file__).parents[1] / "example_data"
     summary = cw.io.load_study_manager_export(data_dir / "study_manager_summary.csv")
     saliva = cw.io.load_saliva(data_dir / "saliva_samples.csv")
 
-    merged = cw.merge_saliva(
-        summary,
-        saliva,
-        missing_carwatch_data="impute",
-        sampling_schedule=[15, 30, 45, 60],
-    )
-
-    result = merged.loc[("01", "D1", "B3")]
-    assert result["sampling_time_imputed"]
-    assert result["time_min"] == 45
+    with pytest.raises(ValueError, match="missing_carwatch_data"):
+        cw.merge_saliva(
+            summary,
+            saliva,
+            missing_carwatch_data="impute",
+        )

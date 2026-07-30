@@ -3,6 +3,7 @@
 from carwatch.saliva.metrics import (
     auc,
     compute_features,
+    compute_features_from_carwatch,
     initial_value,
     max_increase,
     max_value,
@@ -15,6 +16,7 @@ from carwatch.saliva import utils
 __all__ = [
     "auc",
     "compute_features",
+    "compute_features_from_carwatch",
     "initial_value",
     "max_increase",
     "max_value",

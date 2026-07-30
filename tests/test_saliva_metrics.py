@@ -6,6 +6,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 import carwatch as cw
+import carwatch.saliva.metrics as saliva_metrics
 from carwatch.exceptions import SchemaError
 
 
@@ -24,6 +25,52 @@ def saliva_data(include_s0=False):
             "cortisol": values,
             "amylase": np.asarray(values) * 10,
             "time_min": times * 2,
+        },
+        index=index,
+    )
+
+
+def carwatch_saliva_data():
+    index = pd.MultiIndex.from_tuples(
+        [
+            ("VP01", "D1", "tube-x"),
+            ("VP01", "D1", "baseline"),
+            ("VP01", "D1", "17"),
+            ("VP01", "D1", "tube-q"),
+            ("VP01", "D2", "other-4"),
+            ("VP01", "D2", "other-3"),
+            ("VP01", "D2", "other-2"),
+            ("VP01", "D2", "other-1"),
+        ],
+        names=["participant", "day", "scheduled_sample"],
+    )
+    return pd.DataFrame(
+        {
+            "sample_position": [1, 2, 3, 4, 4, 3, 2, 1],
+            "recorded_sample": [
+                "tube-x",
+                "baseline",
+                "17",
+                "tube-q",
+                "other-4",
+                "other-3",
+                "other-2",
+                "other-1",
+            ],
+            "time_min": [0, 10, 20, 30, 30, 20, 10, 0],
+            "sampling_time": pd.to_datetime(
+                [
+                    "2025-01-01 06:00:00+01:00",
+                    "2025-01-01 06:10:00+01:00",
+                    "2025-01-01 06:20:00+01:00",
+                    "2025-01-01 06:30:00+01:00",
+                    "2025-01-02 06:30:00+01:00",
+                    "2025-01-02 06:20:00+01:00",
+                    "2025-01-02 06:10:00+01:00",
+                    "2025-01-02 06:00:00+01:00",
+                ]
+            ),
+            "cortisol": [1, 3, 2, 4, 8, 6, 12, 10],
         },
         index=index,
     )
@@ -126,6 +173,139 @@ def test_compute_features_returns_common_feature_set():
         "cortisol_max_inc",
         "cortisol_slopeS1S4",
     ]
+
+
+def test_compute_features_prepares_each_curve_once(monkeypatch):
+    prepare_data = saliva_metrics._prepare_data
+    call_count = 0
+
+    def counted_prepare_data(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return prepare_data(*args, **kwargs)
+
+    monkeypatch.setattr(saliva_metrics, "_prepare_data", counted_prepare_data)
+
+    cw.saliva.compute_features(
+        saliva_data(),
+        slope_pairs=[("S1", "S2"), ("S2", "S4")],
+    )
+
+    assert call_count == 1
+
+
+def test_compute_features_supports_explicit_column_fields():
+    data = saliva_data().reset_index()
+
+    result = cw.saliva.compute_features(
+        data,
+        group_levels=["participant", "day"],
+        sample_level="scheduled_sample",
+    )
+
+    assert result.index.names == ["participant", "day"]
+    assert result.loc[("VP01", "D1"), "cortisol_auc_g"] == pytest.approx(75)
+
+
+def test_compute_features_supports_mixed_fields_and_extra_group():
+    data = saliva_data().reset_index("scheduled_sample")
+    data["condition"] = ["control"] * 4 + ["intervention"] * 4
+
+    result = cw.saliva.compute_features(
+        data,
+        group_levels=["participant", "day", "condition"],
+        sample_level="scheduled_sample",
+    )
+
+    assert result.index.names == ["participant", "day", "condition"]
+    assert result.loc[("VP01", "D1", "control"), "cortisol_auc_g"] == pytest.approx(75)
+    assert result.loc[
+        ("VP02", "D1", "intervention"), "cortisol_auc_g"
+    ] == pytest.approx(280)
+
+
+def test_compute_features_from_carwatch_uses_sample_positions():
+    result = cw.saliva.compute_features_from_carwatch(carwatch_saliva_data())
+
+    assert result.index.names == ["participant", "day"]
+    assert result.loc[("VP01", "D1"), "cortisol_auc_g"] == pytest.approx(75)
+    assert result.loc[("VP01", "D2"), "cortisol_auc_g"] == pytest.approx(270)
+    assert "cortisol_slope14" in result
+
+
+def test_compute_features_from_carwatch_supports_position_index_and_extra_groups():
+    data = carwatch_saliva_data().reset_index("scheduled_sample", drop=True)
+    data["condition"] = ["control"] * 4 + ["intervention"] * 4
+    data = data.set_index(["condition", "sample_position"], append=True)
+
+    result = cw.saliva.compute_features_from_carwatch(data)
+
+    assert result.index.names == ["participant", "day", "condition"]
+    assert result.loc[("VP01", "D1", "control"), "cortisol_auc_g"] == pytest.approx(75)
+    assert result.loc[
+        ("VP01", "D2", "intervention"), "cortisol_auc_g"
+    ] == pytest.approx(270)
+
+
+def test_compute_features_from_carwatch_validates_schema():
+    data = carwatch_saliva_data()
+
+    with pytest.raises(SchemaError, match="positive integers"):
+        cw.saliva.compute_features_from_carwatch(
+            data.assign(sample_position=[1, 2, 3, 0, 4, 3, 2, 1])
+        )
+    with pytest.raises(SchemaError, match="duplicate sample rows"):
+        cw.saliva.compute_features_from_carwatch(
+            data.assign(sample_position=[1, 1, 3, 4, 4, 3, 2, 1])
+        )
+    with pytest.raises(SchemaError, match="time_min"):
+        cw.saliva.compute_features_from_carwatch(data.drop(columns="time_min"))
+
+
+def test_compute_features_from_carwatch_keeps_time_validation():
+    data = carwatch_saliva_data()
+    data.loc[("VP01", "D1"), "time_min"] = [0, 10, 10, 30]
+    data.loc[("VP01", "D2"), "time_min"] = [30, 20, 20, 0]
+    data.loc[("VP01", "D1"), "sampling_time"] = pd.to_datetime(
+        [
+            "2025-01-01 06:00:00+01:00",
+            "2025-01-01 06:10:00+01:00",
+            "2025-01-01 06:10:00+01:00",
+            "2025-01-01 06:30:00+01:00",
+        ]
+    )
+    data.loc[("VP01", "D2"), "sampling_time"] = pd.to_datetime(
+        [
+            "2025-01-02 06:30:00+01:00",
+            "2025-01-02 06:20:00+01:00",
+            "2025-01-02 06:20:00+01:00",
+            "2025-01-02 06:00:00+01:00",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="strictly increasing") as error:
+        cw.saliva.compute_features_from_carwatch(data)
+
+    message = str(error.value)
+    assert "Failing sampling series (2):" in message
+    assert "1. participant='VP01', day='D1'" in message
+    assert "2. participant='VP01', day='D2'" in message
+    assert "sample 1: 2025-01-01 06:00:00+01:00 (0.000 min)" in message
+    assert (
+        "Invalid transition: sample 2 (2025-01-01 06:10:00+01:00) -> "
+        "sample 3 (2025-01-01 06:10:00+01:00; same time)"
+    ) in message
+
+
+def test_compute_features_from_carwatch_returns_nan_for_incomplete_curves():
+    data = carwatch_saliva_data()
+    data.loc[("VP01", "D1", "baseline"), "cortisol"] = np.nan
+    data.loc[("VP01", "D2", "other-2"), "time_min"] = np.nan
+
+    result = cw.saliva.compute_features_from_carwatch(data)
+
+    assert pd.isna(result.loc[("VP01", "D1"), "cortisol_auc_g"])
+    assert pd.isna(result.loc[("VP01", "D2"), "cortisol_auc_g"])
 
 
 def test_metrics_accept_numeric_values_stored_with_object_dtype():

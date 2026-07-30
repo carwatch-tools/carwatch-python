@@ -1,3 +1,4 @@
+import json
 import warnings
 import zipfile
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 import carwatch as cw
+from carwatch._conversion_report import ConversionReport
 from carwatch.exceptions import LogParseError, SchemaError
 
 
@@ -25,6 +27,197 @@ MULTILINE_LOG = """1776429093567;Fri Apr 17 2026 2:31:33 pm GMT+02:00;spontaneou
   "sample_expected" : "S1"
 }
 """
+
+
+def _log_line(timestamp, action, payload):
+    return f"{timestamp};local;{action};{json.dumps(payload)}\n"
+
+
+def _study_metadata(sample_ids, *, study_days=1, study_name=None):
+    metadata = {
+        "saliva_ids": list(sample_ids),
+        "saliva_times": list(range(len(sample_ids))),
+        "study_days": study_days,
+        "check_duplicates": True,
+        "has_evening_salivette": False,
+    }
+    if study_name is not None:
+        metadata["study_name"] = study_name
+    return metadata
+
+
+def _with_registration_metadata(content, sample_ids=("B1", "B2")):
+    return (
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(sample_ids, study_name="test-study"),
+        )
+        + content
+    )
+
+
+def _issue_codes(issues):
+    return issues.index.get_level_values("code")
+
+
+def _issue_mask(issues, code):
+    return _issue_codes(issues) == code
+
+
+def test_issue_report_uses_resolution_priority_and_prefilled_decisions():
+    report = ConversionReport(
+        conversion_mode="registration_metadata",
+        input_event_count=0,
+        input_participant_count=0,
+        input_source_file_count=0,
+    )
+    for participant, code, registration, day, sample_position in [
+        ("vp10", "unknown-z", 1, "D1", 1),
+        ("vp02", "missing_scheduled_sample_event", 2, "D2", 2),
+        ("vp02", "multiple_collection_dates", 2, "D2", None),
+        ("vp02", "missing_awakening_time", 2, "D2", None),
+        ("vp02", "non_increasing_sampling_times", 2, "D2", None),
+        ("vp02", "unknown-a", 1, "D1", 1),
+        ("vp02", "unknown-z", 1, "D1", 1),
+        (None, "cyclic_protocol_order", None, None, None),
+    ]:
+        report.add_issue(
+            participant=participant,
+            code=code,
+            registration=registration,
+            day=day,
+            sample_position=sample_position,
+            message=code,
+            proposed_action="resolve",
+            proposed_action_description="Resolve the issue.",
+            default_user_decision=(
+                "change" if code == "missing_awakening_time" else "accept"
+            ),
+        )
+
+    issues = report.issue_frame()
+
+    assert issues.index.tolist() == [
+        ("__cohort__", "cyclic_protocol_order"),
+        ("vp02", "multiple_collection_dates"),
+        ("vp02", "missing_awakening_time"),
+        ("vp02", "non_increasing_sampling_times"),
+        ("vp02", "missing_scheduled_sample_event"),
+        ("vp02", "unknown-a"),
+        ("vp02", "unknown-z"),
+        ("vp10", "unknown-z"),
+    ]
+    assert (
+        issues.loc[_issue_mask(issues, "missing_awakening_time"), "user_decision"]
+        .eq("change")
+        .all()
+    )
+    assert (
+        issues.loc[~_issue_mask(issues, "missing_awakening_time"), "user_decision"]
+        .eq("accept")
+        .all()
+    )
+    assert report.decision_frame()["user_decision"].eq("").all()
+
+
+def test_issue_id_does_not_depend_on_proposed_action_text():
+    reports = [
+        ConversionReport(
+            conversion_mode="registration_metadata",
+            input_event_count=0,
+            input_participant_count=0,
+            input_source_file_count=0,
+        )
+        for _ in range(2)
+    ]
+    reports[0].add_issue(
+        code="missing_scheduled_sample_event",
+        participant="01",
+        registration=1,
+        day="D1",
+        sample_position=1,
+        sample_id="tube-x",
+        message="First message.",
+        details={"source": "same"},
+        proposed_action="first_action",
+        proposed_action_description="First description.",
+    )
+    reports[1].add_issue(
+        code="missing_scheduled_sample_event",
+        participant="01",
+        registration=1,
+        day="D1",
+        sample_position=1,
+        sample_id="tube-x",
+        message="Second message.",
+        details={"source": "same"},
+        proposed_action="second_action",
+        proposed_action_description="Second description.",
+    )
+
+    assert (
+        reports[0].issue_frame()["issue_id"].iloc[0]
+        == reports[1].issue_frame()["issue_id"].iloc[0]
+    )
+
+
+def test_conversion_report_messages_are_single_line():
+    report = ConversionReport(
+        conversion_mode="registration_metadata",
+        input_event_count=0,
+        input_participant_count=0,
+        input_source_file_count=0,
+    )
+    report.add_issue(
+        code="example",
+        message="First line.\nSecond line.",
+        proposed_action="keep",
+        proposed_action_description="Keep the data.",
+    )
+
+    assert report.issues[0]["message"] == "First line. Second line."
+
+
+def test_issue_report_distinguishes_resolved_and_superseded_decisions():
+    initial = ConversionReport(
+        conversion_mode="registration_metadata",
+        input_event_count=0,
+        input_participant_count=0,
+        input_source_file_count=0,
+    )
+    for sample_id in ["first", "second"]:
+        initial.add_issue(
+            code="missing_scheduled_sample_event",
+            participant="01",
+            day="D1",
+            sample_id=sample_id,
+            message=f"Missing {sample_id}.",
+            proposed_action="drop_sample",
+            proposed_action_description="Drop the sample.",
+        )
+    decisions = initial.issue_frame()
+    decisions["user_decision"] = ""
+    decisions.iloc[0, decisions.columns.get_loc("user_decision")] = "drop_day"
+
+    repeated = ConversionReport.from_raw_logs(
+        pd.DataFrame(columns=["participant", "source_file"]),
+        conversion_mode="registration_metadata",
+        issue_decisions=decisions,
+    )
+    for sample_id in ["first", "second"]:
+        repeated.add_issue(
+            code="missing_scheduled_sample_event",
+            participant="01",
+            day="D1",
+            sample_id=sample_id,
+            message=f"Missing {sample_id}.",
+            proposed_action="drop_sample",
+            proposed_action_description="Drop the sample.",
+        )
+
+    issues = repeated.issue_frame()
+    assert issues["resolution_status"].tolist() == ["resolved", "superseded"]
 
 
 def test_load_current_log_and_preserve_identifiers(tmp_path):
@@ -104,11 +297,25 @@ def test_invalid_json_raises_by_default(tmp_path):
         cw.io.load_raw_logs(path)
 
 
+def test_non_monotonic_source_order_is_warning_only(tmp_path):
+    path = tmp_path / "carwatch_logs_02.csv"
+    path.write_text(
+        '1747282435999;local;timer_set;{"id":1}\n'
+        '1747282410799;local;timer_set;{"id":0}\n'
+    )
+
+    with pytest.warns(UserWarning, match="will be sorted during conversion"):
+        data = cw.io.load_raw_logs(path, errors="raise")
+
+    assert data["timestamp_ms"].tolist() == [1747282410799, 1747282435999]
+
+
 def test_extract_sample_events_from_raw_logs_marks_swapped_tube(tmp_path):
     path = tmp_path / "carwatch_logs_02.csv"
-    path.write_text(CURRENT_LOG)
+    path.write_text(_with_registration_metadata(CURRENT_LOG))
 
-    samples = cw.logs.extract_sample_events_from_raw_logs(cw.io.load_raw_logs(path))
+    with pytest.warns(FutureWarning, match="deprecated"):
+        samples = cw.logs.extract_sample_events_from_raw_logs(cw.io.load_raw_logs(path))
 
     assert samples["scheduled_sample"].tolist() == ["B1", "B2"]
     assert samples["recorded_sample"].tolist() == ["B1", "B3"]
@@ -145,14 +352,16 @@ def test_convert_raw_logs_to_summary_matches_study_manager_example():
 
     result = cw.logs.convert_raw_logs_to_study_manager_summary(raw_logs)
 
-    assert_frame_equal(result, expected)
+    assert_frame_equal(result.reindex(columns=expected.columns), expected)
 
 
 def test_convert_raw_logs_to_summary_preserves_swaps(tmp_path):
     path = tmp_path / "carwatch_logs_02.csv"
-    path.write_text(CURRENT_LOG)
+    path.write_text(_with_registration_metadata(CURRENT_LOG))
 
-    result = cw.logs.convert_raw_logs_to_study_manager_summary(cw.io.load_raw_logs(path))
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs(path)
+    )
 
     assert result.columns.names == ["day", "sample", "variable"]
     assert result.index.tolist() == ["02"]
@@ -162,7 +371,7 @@ def test_convert_raw_logs_to_summary_preserves_swaps(tmp_path):
     assert result.loc["02", ("D1", "day", "mismatch_summary")] == "B2->B3"
 
 
-def test_convert_raw_logs_to_summary_assigns_chronological_days(tmp_path):
+def test_metadata_free_files_do_not_define_chronological_days(tmp_path):
     first = tmp_path / "carwatch_demo_01_20250515.csv"
     first.write_text(
         '1747282410799;local;spontaneous_awakening;{"id":0}\n'
@@ -174,18 +383,13 @@ def test_convert_raw_logs_to_summary_assigns_chronological_days(tmp_path):
         '1747368835999;local;barcode_scanned;{"barcode_value":"002","sample_expected":"B1","sample_scanned":"B1"}\n'
     )
 
-    result = cw.logs.convert_raw_logs_to_study_manager_summary(cw.io.load_raw_logs([second, first]))
-
-    assert result.loc["01", ("D1", "day", "date")] == pd.Timestamp(
-        "2025-05-15", tz="Europe/Berlin"
-    )
-    assert result.loc["01", ("D2", "day", "date")] == pd.Timestamp(
-        "2025-05-16", tz="Europe/Berlin"
-    )
-    assert result.loc["01", ("D2", "day", "awakening_type")] == "alarm"
+    with pytest.raises(SchemaError, match="Metadata-free legacy conversion"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs([second, first])
+        )
 
 
-def test_convert_raw_logs_to_summary_advances_duplicate_legacy_samples(tmp_path):
+def test_metadata_free_legacy_samples_are_not_normalized(tmp_path):
     path = tmp_path / "carwatch_logs_01.csv"
     path.write_text(
         '1747282435999;local;barcode_scanned;{"id":0,"saliva_id":1,"barcode_value":"001"}\n'
@@ -193,19 +397,2520 @@ def test_convert_raw_logs_to_summary_advances_duplicate_legacy_samples(tmp_path)
         '1747285132626;local;barcode_scanned;{"id":815,"saliva_id":2,"barcode_value":"003"}\n'
     )
 
-    result = cw.logs.convert_raw_logs_to_study_manager_summary(cw.io.load_raw_logs(path))
-
-    samples = result.columns.get_level_values("sample").unique().tolist()
-    assert samples == ["day", "S1", "S2", "SE"]
-    assert result.loc["01", ("D1", "S2", "recorded_sample")] == "S2"
+    with pytest.raises(SchemaError, match="Metadata-free legacy conversion"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(cw.io.load_raw_logs(path))
 
 
 def test_convert_raw_logs_to_summary_rejects_irrelevant_logs(tmp_path):
     path = tmp_path / "carwatch_logs_01.csv"
     path.write_text('1747282435999;local;timer_set;{"id":0}\n')
 
-    with pytest.raises(SchemaError, match="do not contain awakening or sampling"):
+    with pytest.raises(SchemaError, match="Metadata-free legacy conversion"):
         cw.logs.convert_raw_logs_to_study_manager_summary(cw.io.load_raw_logs(path))
+
+
+def test_registration_schedule_treats_sample_ids_as_opaque(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(
+                ["tube-x", "17", "baseline"],
+                study_name="opaque-study",
+            ),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "17",
+                "sample_scanned": "17",
+                "day_expected": 1,
+                "day_scanned": 1,
+            },
+        )
+    )
+
+    raw_logs = cw.io.load_raw_logs(path)
+    schedule = cw.logs.extract_registration_schedule_from_raw_logs(raw_logs)
+    summary = cw.logs.convert_raw_logs_to_study_manager_summary(raw_logs)
+
+    assert schedule["sample_id"].tolist() == ["tube-x", "17", "baseline"]
+    assert schedule["sample_position"].tolist() == [1, 2, 3]
+    assert schedule["study_name"].unique().tolist() == ["opaque-study"]
+    assert schedule["day"].unique().tolist() == ["D1"]
+    samples = cw.logs.extract_sample_events_from_summary(summary)
+    assert samples.loc[("01", "D1", "17"), "sample_position"] == 2
+    assert samples.loc[("01", "D1", "17"), "study_name"] == "opaque-study"
+    days = cw.logs.extract_day_summary_from_summary(summary)
+    assert days.loc[("01", "D1"), "study_name"] == "opaque-study"
+
+
+def test_study_name_distinguishes_otherwise_identical_registrations(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["tube-x", "tube-y"], study_name="Morning"),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "tube-x", "sample_scanned": "tube-x"},
+        )
+        + _log_line(
+            1747368000000,
+            "study_metadata",
+            _study_metadata(["tube-x", "tube-y"], study_name="Evening"),
+        )
+        + _log_line(
+            1747368835999,
+            "barcode_scanned",
+            {"sample_expected": "tube-x", "sample_scanned": "tube-x"},
+        )
+    )
+
+    schedule = cw.logs.extract_registration_schedule_from_raw_logs(
+        cw.io.load_raw_logs(path)
+    )
+
+    assert schedule[["registration", "study_name", "day"]].drop_duplicates().to_dict(
+        "records"
+    ) == [
+        {"registration": 1, "study_name": "Morning", "day": "D1"},
+        {"registration": 2, "study_name": "Evening", "day": "D2"},
+    ]
+
+
+def test_registration_change_combines_files_into_protocol_days(tmp_path):
+    setup = tmp_path / "carwatch_demo_01_20250514.csv"
+    first = tmp_path / "carwatch_demo_01_20250515.csv"
+    second = tmp_path / "carwatch_demo_01_20250516.csv"
+    setup.write_text(
+        _log_line(
+            1747196000000,
+            "study_metadata",
+            _study_metadata(["alpha", "omega"]),
+        )
+    )
+    first.write_text(
+        _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "alpha",
+                "sample_scanned": "alpha",
+                "day_expected": 1,
+            },
+        )
+        + _log_line(
+            1747282500000,
+            "study_metadata",
+            _study_metadata(["next-1", "next-2"]),
+        )
+    )
+    second.write_text(
+        _log_line(
+            1747368835999,
+            "barcode_scanned",
+            {
+                "sample_expected": "next-1",
+                "sample_scanned": "next-1",
+                "day_expected": 1,
+            },
+        )
+    )
+
+    summary = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs([second, setup, first])
+    )
+    samples = cw.logs.extract_sample_events_from_summary(summary)
+
+    assert summary.columns.get_level_values("day").unique().tolist() == ["D1", "D2"]
+    assert samples.loc[("01", "D1", "alpha"), "sampling_event_recorded"]
+    assert samples.loc[("01", "D2", "next-1"), "sampling_event_recorded"]
+
+
+def test_one_registration_can_define_multiple_days(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["opaque-1", "opaque-2"], study_days=2),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "opaque-1",
+                "sample_scanned": "opaque-1",
+                "day_expected": 1,
+            },
+        )
+        + _log_line(
+            1747368835999,
+            "barcode_scanned",
+            {
+                "sample_expected": "opaque-1",
+                "sample_scanned": "opaque-1",
+                "day_expected": 2,
+            },
+        )
+    )
+
+    summary = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs(path)
+    )
+    days = cw.logs.extract_day_summary_from_summary(summary)
+    samples = cw.logs.extract_sample_events_from_summary(summary)
+
+    assert days["registration"].tolist() == [1, 1]
+    assert days["registration_day"].tolist() == [1, 2]
+    assert samples.loc[("01", "D2", "opaque-1"), "sampling_event_recorded"]
+
+
+def test_repeated_metadata_before_collection_remains_one_registration(tmp_path):
+    metadata = _study_metadata(["one", "two"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(1747282100000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "one", "sample_scanned": "one"},
+        )
+    )
+
+    schedule = cw.logs.extract_registration_schedule_from_raw_logs(
+        cw.io.load_raw_logs(path)
+    )
+
+    assert schedule["registration"].unique().tolist() == [1]
+    assert not schedule["possible_reregistration"].any()
+
+
+def test_repeated_metadata_after_collection_is_flagged(tmp_path):
+    metadata = _study_metadata(["one", "two"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "one", "sample_scanned": "one"},
+        )
+        + _log_line(1747282500000, "study_metadata", metadata)
+    )
+
+    schedule = cw.logs.extract_registration_schedule_from_raw_logs(
+        cw.io.load_raw_logs(path)
+    )
+
+    assert schedule["registration"].unique().tolist() == [1]
+    assert schedule["possible_reregistration"].all()
+
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(path),
+            errors="warn",
+            create_report=True,
+        )
+    issue = (
+        report["issues"]
+        .loc[_issue_mask(report["issues"], "possible_reregistration")]
+        .iloc[0]
+    )
+    assert json.loads(issue["details"])["source_files"] == [path.name]
+    assert (
+        "does not create another canonical day" in issue["proposed_action_description"]
+    )
+    assert '{"registration": 2}' in issue["proposed_action_description"]
+
+
+def _registration_override_case(tmp_path, *, target_ids=("next-x", "next-y")):
+    def timestamp(value):
+        return int(pd.Timestamp(value, tz="Europe/Berlin").timestamp() * 1000)
+
+    source_metadata = _study_metadata(
+        ["tube-a", "tube-b"],
+        study_name="source-study",
+    )
+    target_metadata = _study_metadata(target_ids, study_name="target-study")
+    path = tmp_path / "carwatch_demo_01_20250615.csv"
+    path.write_text(
+        _log_line(
+            timestamp("2025-06-15 05:55"),
+            "study_metadata",
+            source_metadata,
+        )
+        + _log_line(
+            timestamp("2025-06-15 06:00"),
+            "spontaneous_awakening",
+            {"id": 0},
+        )
+        + _log_line(
+            timestamp("2025-06-15 06:01"),
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-a",
+                "sample_scanned": "tube-a",
+                "barcode_value": "101",
+            },
+        )
+        + _log_line(
+            timestamp("2025-06-15 06:31"),
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-b",
+                "sample_scanned": "tube-b",
+                "barcode_value": "102",
+            },
+        )
+        + _log_line(
+            timestamp("2025-06-16 05:55"),
+            "study_metadata",
+            source_metadata,
+        )
+        + _log_line(
+            timestamp("2025-06-16 06:00"),
+            "spontaneous_awakening",
+            {"id": 0},
+        )
+        + _log_line(
+            timestamp("2025-06-16 06:01"),
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-a",
+                "sample_scanned": "tube-a",
+                "barcode_value": "201",
+            },
+        )
+        + _log_line(
+            timestamp("2025-06-16 06:31"),
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-b",
+                "sample_scanned": "tube-b",
+                "barcode_value": "202",
+            },
+        )
+        + _log_line(
+            timestamp("2025-06-17 05:55"),
+            "study_metadata",
+            target_metadata,
+        )
+    )
+    return cw.io.load_raw_logs(path)
+
+
+@pytest.mark.parametrize(
+    "override_value",
+    ['{"registration": 2}', '{"registration": "target-study"}'],
+)
+def test_possible_reregistration_can_override_canonical_registration(
+    tmp_path,
+    override_value,
+):
+    raw_logs = _registration_override_case(tmp_path)
+    original_payloads = raw_logs["payload"].map(dict)
+    with pytest.warns(UserWarning):
+        unresolved, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+
+    assert pd.isna(unresolved.loc["01", ("D2", "next-x", "sampling_time")])
+    decisions = report["issues"].copy()
+    override = _issue_mask(decisions, "possible_reregistration")
+    assert override.sum() == 1
+    decisions.loc[override, "user_decision"] = "change"
+    decisions.loc[override, "user_decision_value"] = override_value
+
+    resolved, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=decisions,
+    )
+
+    assert resolved.loc["01", ("D1", "tube-a", "barcode")] == "101"
+    assert resolved.loc["01", ("D1", "tube-b", "barcode")] == "102"
+    assert resolved.loc["01", ("D2", "next-x", "barcode")] == "201"
+    assert resolved.loc["01", ("D2", "next-y", "barcode")] == "202"
+    assert resolved.loc["01", ("D2", "next-x", "recorded_sample")] == "next-x"
+    assert resolved.loc["01", ("D2", "next-y", "recorded_sample")] == "next-y"
+    assert resolved.loc["01", ("D2", "day", "study_name")] == "target-study"
+    assert resolved.loc["01", ("D2", "day", "awakening_time")] == pd.Timestamp(
+        "2025-06-16 06:00", tz="Europe/Berlin"
+    )
+    resolved_codes = set(_issue_codes(resolved_report["issues"]))
+    assert "possible_reregistration" in resolved_codes
+    assert "multiple_collection_dates" not in resolved_codes
+    assert "duplicate_scheduled_sample_events" not in resolved_codes
+    assert "missing_awakening_time" not in resolved_codes
+    assert "missing_scheduled_sample_event" not in resolved_codes
+    assert raw_logs["payload"].tolist() == original_payloads.tolist()
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        ("registration=2", "JSON objects"),
+        ('{"registration": 2, "other": true}', "exactly one"),
+        ('{"registration": 0}', "positive integer"),
+        ('{"registration": 3}', "unknown canonical registration"),
+        ('{"registration": 1}', "already active"),
+    ],
+)
+def test_possible_reregistration_override_validates_target(tmp_path, value, match):
+    raw_logs = _registration_override_case(tmp_path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    override = _issue_mask(decisions, "possible_reregistration")
+    decisions.loc[override, "user_decision"] = "change"
+    decisions.loc[override, "user_decision_value"] = value
+
+    with pytest.raises(ValueError, match=match):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            issue_decisions=decisions,
+        )
+
+
+def test_possible_reregistration_override_requires_compatible_schedule(tmp_path):
+    raw_logs = _registration_override_case(
+        tmp_path,
+        target_ids=("next-x", "next-y", "next-z"),
+    )
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    override = _issue_mask(decisions, "possible_reregistration")
+    decisions.loc[override, "user_decision"] = "change"
+    decisions.loc[override, "user_decision_value"] = '{"registration": 2}'
+
+    with pytest.raises(ValueError, match="compatible source and target schedules"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            issue_decisions=decisions,
+        )
+
+
+def test_protocol_manifest_retains_missing_registration(tmp_path):
+    second_config = _study_metadata(["later-1", "later-2"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", second_config)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "later-1", "sample_scanned": "later-1"},
+        )
+    )
+    manifest = [
+        _study_metadata(["missing-1", "missing-2"]),
+        second_config,
+    ]
+
+    summary = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs(path),
+        protocol_manifest=manifest,
+    )
+    samples = cw.logs.extract_sample_events_from_summary(summary)
+
+    assert not samples.loc[("01", "D1", "missing-1"), "sampling_event_recorded"]
+    assert samples.loc[("01", "D2", "later-1"), "sampling_event_recorded"]
+
+
+def test_ambiguous_cohort_registration_order_requires_manifest(tmp_path):
+    paths = []
+    for participant, configs in [
+        ("01", [["x"], ["y"]]),
+        ("02", [["y"], ["x"]]),
+    ]:
+        path = tmp_path / f"carwatch_demo_{participant}_20250515.csv"
+        path.write_text(
+            "".join(
+                _log_line(
+                    1747282000000 + position * 1000,
+                    "study_metadata",
+                    _study_metadata(config),
+                )
+                for position, config in enumerate(configs)
+            )
+        )
+        paths.append(path)
+
+    with pytest.raises(SchemaError, match="ambiguous"):
+        cw.logs.extract_registration_schedule_from_raw_logs(cw.io.load_raw_logs(paths))
+
+
+def test_cyclic_cohort_registration_order_is_rejected(tmp_path):
+    paths = []
+    for participant, configs in [
+        ("01", [["x"], ["y"]]),
+        ("02", [["y"], ["z"]]),
+        ("03", [["z"], ["x"]]),
+    ]:
+        path = tmp_path / f"carwatch_demo_{participant}_20250515.csv"
+        path.write_text(
+            "".join(
+                _log_line(
+                    1747282000000 + position * 1000,
+                    "study_metadata",
+                    _study_metadata(config),
+                )
+                for position, config in enumerate(configs)
+            )
+        )
+        paths.append(path)
+
+    with pytest.raises(SchemaError, match="cycle"):
+        cw.logs.extract_registration_schedule_from_raw_logs(cw.io.load_raw_logs(paths))
+
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(paths),
+            errors="warn",
+            create_report=True,
+        )
+    assert "cyclic_protocol_order" in set(_issue_codes(report["issues"]))
+
+
+def test_registration_order_error_reports_transition_and_metadata_sources(tmp_path):
+    first = tmp_path / "carwatch_demo_01_20250515.csv"
+    second = tmp_path / "carwatch_demo_01_20250516.csv"
+    third = tmp_path / "carwatch_demo_01_20250517.csv"
+    first.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["first-1", "first-2"]),
+        )
+    )
+    second.write_text(
+        _log_line(
+            1747368400000,
+            "study_metadata",
+            _study_metadata(["second-1", "second-2"]),
+        )
+    )
+    third.write_text(
+        _log_line(
+            1747454800000,
+            "study_metadata",
+            _study_metadata(["first-1", "first-2"]),
+        )
+    )
+
+    raw_logs = cw.io.load_raw_logs([first, second, third])
+    with pytest.raises(SchemaError) as error:
+        cw.logs.extract_registration_schedule_from_raw_logs(raw_logs)
+
+    message = str(error.value)
+    assert "observed_registrations=[1, 2, 1]" in message
+    assert (
+        "Registration 1 [study_name=None; saliva_ids=('first-1', 'first-2'); "
+        "timestamp='2025-05-17T"
+    ) in message
+    assert (
+        "metadata_sources=['carwatch_demo_01_20250517.csv']] was recorded again "
+        "after registration 2 [study_name=None; "
+        "saliva_ids=('second-1', 'second-2'); timestamp='2025-05-16T"
+    ) in message
+    assert "metadata_sources=['carwatch_demo_01_20250516.csv']]" in message
+    assert (
+        "Proposed action: retain the cohort-derived canonical order, map this "
+        "metadata event to the existing registration 1, and do not create an "
+        "additional canonical study day."
+    ) in message
+
+    with pytest.warns(UserWarning, match="do not create an additional"):
+        schedule = cw.logs.extract_registration_schedule_from_raw_logs(
+            raw_logs, errors="warn"
+        )
+
+    assert schedule["registration"].unique().tolist() == [1, 2]
+    assert schedule["day"].unique().tolist() == ["D1", "D2"]
+
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    issue = (
+        report["issues"]
+        .loc[_issue_mask(report["issues"], "registration_order_violation")]
+        .iloc[0]
+    )
+    details = json.loads(issue["details"])
+    assert details["current"]["metadata_source_files"] == [third.name]
+    assert details["previous"]["metadata_source_files"] == [second.name]
+
+
+def test_scan_absent_from_active_metadata_is_reported(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["known"]),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "unknown", "sample_scanned": "unknown"},
+        )
+    )
+
+    with pytest.raises(SchemaError, match="absent from active"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(cw.io.load_raw_logs(path))
+
+    with pytest.warns(UserWarning):
+        summary, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(path),
+            errors="warn",
+            create_report=True,
+        )
+    assert "expected_sample_not_in_active_metadata" in set(
+        _issue_codes(report["issues"])
+    )
+    assert report["summary"]["recorded_sample_event_count"] == 0
+    assert not cw.logs.extract_sample_events_from_summary(summary)[
+        "sampling_event_recorded"
+    ].any()
+
+
+def test_scan_before_registration_metadata_is_reported(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            1747282000000,
+            "barcode_scanned",
+            {"sample_expected": "unknown", "sample_scanned": "unknown"},
+        )
+        + _log_line(
+            1747282435999,
+            "study_metadata",
+            _study_metadata(["known"]),
+        )
+    )
+
+    with pytest.raises(SchemaError, match="before usable registration"):
+        cw.logs.extract_registration_schedule_from_raw_logs(cw.io.load_raw_logs(path))
+
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(path),
+            errors="warn",
+            create_report=True,
+        )
+    assert _issue_codes(report["issues"])[0] == "scan_before_registration_metadata"
+
+
+def test_conversion_report_records_invalid_metadata_and_expected_day(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747281900000, "study_metadata", {"study_days": 1})
+        + _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["known"]),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "known",
+                "sample_scanned": "known",
+                "day_expected": 2,
+            },
+        )
+    )
+
+    with pytest.warns(UserWarning) as caught:
+        summary, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(path),
+            errors="warn",
+            create_report=True,
+        )
+
+    assert len(caught) == 4
+    assert _issue_codes(report["issues"]).tolist() == [
+        "invalid_study_metadata",
+        "invalid_day_expected",
+        "missing_awakening_time",
+        "missing_scheduled_sample_event",
+    ]
+    assert report["summary"]["recorded_sample_event_count"] == 0
+    assert not cw.logs.extract_sample_events_from_summary(summary)[
+        "sampling_event_recorded"
+    ].any()
+
+
+def test_scans_on_multiple_dates_in_one_registration_are_reported(tmp_path):
+    first_path = tmp_path / "carwatch_demo_01_20250515.csv"
+    second_path = tmp_path / "carwatch_other_01_20250516.csv"
+    first_path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["first", "second"]),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    second_path.write_text(
+        _log_line(
+            1747368835999,
+            "barcode_scanned",
+            {"sample_expected": "second", "sample_scanned": "second"},
+        )
+    )
+
+    with pytest.raises(SchemaError, match="multiple collection dates") as error:
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs([first_path, second_path])
+        )
+
+    message = str(error.value)
+    assert "participant='01', day='D1'" in message
+    assert first_path.name in message
+    assert second_path.name in message
+
+    with pytest.warns(UserWarning):
+        summary, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs([first_path, second_path]),
+            errors="warn",
+            create_report=True,
+        )
+    issue = report["issues"].iloc[0]
+    assert json.loads(issue["details"])["classification"] == (
+        "unique_samples_spread_across_dates"
+    )
+    assert issue["proposed_action"] == "use_earliest_collection_date"
+    assert report["summary"]["recorded_sample_event_count"] == 2
+    assert pd.isna(summary.loc["01", ("D1", "day", "date")])
+
+    decisions = report["issues"].copy()
+    decisions["user_decision"] = "accept"
+    resolved = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs([first_path, second_path]),
+        errors="raise",
+        issue_decisions=decisions,
+    )
+    assert resolved.loc["01", ("D1", "day", "date")] == pd.Timestamp(
+        "2025-05-15", tz="Europe/Berlin"
+    )
+
+    decisions = report["issues"].copy()
+    decisions["user_decision"] = "change"
+    decisions["user_decision_value"] = "use_latest_collection_date"
+    latest = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs([first_path, second_path]),
+        errors="raise",
+        issue_decisions=decisions,
+    )
+    assert latest.loc["01", ("D1", "day", "date")] == pd.Timestamp(
+        "2025-05-16", tz="Europe/Berlin"
+    )
+    assert (
+        latest.loc["01", ("D1", "first", "sampling_time")]
+        == (summary.loc["01", ("D1", "first", "sampling_time")])
+    )
+    assert (
+        latest.loc["01", ("D1", "second", "sampling_time")]
+        == (summary.loc["01", ("D1", "second", "sampling_time")])
+    )
+
+    decisions["user_decision_value"] = "use_earliest_collection_date"
+    explicit_earliest = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs([first_path, second_path]),
+        errors="raise",
+        issue_decisions=decisions,
+    )
+    assert (
+        explicit_earliest.loc["01", ("D1", "day", "date")]
+        == resolved.loc["01", ("D1", "day", "date")]
+    )
+
+
+def test_collection_dates_can_be_reassigned_to_canonical_days(tmp_path):
+    source_metadata = _study_metadata(["source-a", "source-b"])
+    target_metadata = _study_metadata(["target-x", "target-y"])
+
+    def timestamp(value):
+        return int(pd.Timestamp(value, tz="Europe/Berlin").timestamp() * 1000)
+
+    first_path = tmp_path / "carwatch_first_01_20250515.csv"
+    first_path.write_text(
+        _log_line(
+            timestamp("2025-05-14 12:00:00"),
+            "study_metadata",
+            source_metadata,
+        )
+        + _log_line(
+            timestamp("2025-05-15 06:00:00"),
+            "spontaneous_awakening",
+            {"id": 0},
+        )
+        + _log_line(
+            timestamp("2025-05-15 06:01:00"),
+            "barcode_scanned",
+            {
+                "sample_expected": "source-a",
+                "sample_scanned": "source-a",
+                "barcode_value": "101",
+            },
+        )
+        + _log_line(
+            timestamp("2025-05-15 06:31:00"),
+            "barcode_scanned",
+            {
+                "sample_expected": "source-b",
+                "sample_scanned": "source-b",
+                "barcode_value": "102",
+            },
+        )
+    )
+    second_path = tmp_path / "carwatch_second_01_20250516.csv"
+    second_path.write_text(
+        _log_line(
+            timestamp("2025-05-16 05:50:00"),
+            "study_metadata",
+            source_metadata,
+        )
+        + _log_line(
+            timestamp("2025-05-16 06:00:00"),
+            "spontaneous_awakening",
+            {"id": 0},
+        )
+        + _log_line(
+            timestamp("2025-05-16 06:01:00"),
+            "barcode_scanned",
+            {
+                "sample_expected": "source-a",
+                "sample_scanned": "source-a",
+                "barcode_value": "201",
+            },
+        )
+        + _log_line(
+            timestamp("2025-05-16 06:31:00"),
+            "barcode_scanned",
+            {
+                "sample_expected": "source-b",
+                "sample_scanned": "source-b",
+                "barcode_value": "202",
+            },
+        )
+    )
+    target_path = tmp_path / "carwatch_target_01_20250517.csv"
+    target_path.write_text(
+        _log_line(
+            timestamp("2025-05-17 12:00:00"),
+            "study_metadata",
+            target_metadata,
+        )
+    )
+    raw_logs = cw.io.load_raw_logs([first_path, second_path, target_path])
+
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    missing_awakening = _issue_mask(decisions, "missing_awakening_time")
+    assert decisions.loc[missing_awakening, "user_decision"].eq("accept").all()
+    assert decisions.loc[~missing_awakening, "user_decision"].eq("accept").all()
+    decisions.loc[missing_awakening, "user_decision"] = ""
+    multi_date = _issue_mask(decisions, "multiple_collection_dates")
+    decisions.loc[multi_date, "user_decision"] = "change"
+    valid_mapping = json.dumps(
+        {"2025-05-15": "D1", "2025-05-16": "D2"},
+        separators=(",", ":"),
+    )
+    for invalid_value, match in [
+        ("{", "JSON objects"),
+        ('{"2025-05-15":"D1"}', "every reported date"),
+        (
+            '{"2025-05-15":"D1","2025-05-16":"D1"}',
+            "distinct canonical target days",
+        ),
+        (
+            '{"2025-05-15":"D1","2025-05-16":"D9"}',
+            "unknown canonical days",
+        ),
+    ]:
+        invalid_decisions = decisions.copy()
+        invalid_decisions.loc[multi_date, "user_decision_value"] = invalid_value
+        with pytest.raises(ValueError, match=match):
+            cw.logs.convert_raw_logs_to_study_manager_summary(
+                raw_logs,
+                errors="raise",
+                issue_decisions=invalid_decisions,
+            )
+    decisions.loc[multi_date, "user_decision_value"] = valid_mapping
+
+    resolved, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=decisions,
+    )
+
+    assert resolved.loc["01", ("D1", "day", "date")] == pd.Timestamp(
+        "2025-05-15", tz="Europe/Berlin"
+    )
+    assert resolved.loc["01", ("D2", "day", "date")] == pd.Timestamp(
+        "2025-05-16", tz="Europe/Berlin"
+    )
+    assert resolved.loc["01", ("D1", "day", "awakening_time")] == pd.Timestamp(
+        "2025-05-15 06:00:00", tz="Europe/Berlin"
+    )
+    assert resolved.loc["01", ("D2", "day", "awakening_time")] == pd.Timestamp(
+        "2025-05-16 06:00:00", tz="Europe/Berlin"
+    )
+    assert resolved.loc["01", ("D1", "source-a", "barcode")] == "101"
+    assert resolved.loc["01", ("D2", "target-x", "barcode")] == "201"
+    assert resolved.loc["01", ("D2", "target-y", "barcode")] == "202"
+    assert resolved.loc["01", ("D2", "target-x", "recorded_sample")] == "target-x"
+    resolved_codes = set(_issue_codes(resolved_report["issues"]))
+    assert "multiple_collection_dates" in resolved_codes
+    assert "possible_reregistration" in resolved_codes
+    assert "duplicate_scheduled_sample_events" not in resolved_codes
+    assert "missing_scheduled_sample_event" not in resolved_codes
+
+    target_path.write_text(
+        _log_line(
+            timestamp("2025-05-17 12:00:00"),
+            "study_metadata",
+            _study_metadata(["target-x", "target-y", "target-z"]),
+        )
+    )
+    incompatible_logs = cw.io.load_raw_logs([first_path, second_path, target_path])
+    with pytest.warns(UserWarning):
+        _, incompatible_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            incompatible_logs,
+            errors="warn",
+            create_report=True,
+        )
+    incompatible_decisions = incompatible_report["issues"].copy()
+    incompatible_decisions.loc[
+        _issue_mask(incompatible_decisions, "missing_awakening_time"),
+        "user_decision",
+    ] = ""
+    incompatible_multi = _issue_mask(
+        incompatible_decisions, "multiple_collection_dates"
+    )
+    incompatible_decisions.loc[incompatible_multi, "user_decision"] = "change"
+    incompatible_decisions.loc[incompatible_multi, "user_decision_value"] = (
+        valid_mapping
+    )
+    with pytest.raises(ValueError, match="compatible source and target"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            incompatible_logs,
+            errors="raise",
+            issue_decisions=incompatible_decisions,
+        )
+
+    target_path.write_text(
+        _log_line(
+            timestamp("2025-05-17 12:00:00"),
+            "study_metadata",
+            target_metadata,
+        )
+        + _log_line(
+            timestamp("2025-05-18 06:00:00"),
+            "spontaneous_awakening",
+            {"id": 0},
+        )
+        + _log_line(
+            timestamp("2025-05-18 06:01:00"),
+            "barcode_scanned",
+            {
+                "sample_expected": "target-x",
+                "sample_scanned": "target-x",
+                "barcode_value": "301",
+            },
+        )
+        + _log_line(
+            timestamp("2025-05-18 06:31:00"),
+            "barcode_scanned",
+            {
+                "sample_expected": "target-y",
+                "sample_scanned": "target-y",
+                "barcode_value": "302",
+            },
+        )
+    )
+    occupied_logs = cw.io.load_raw_logs([first_path, second_path, target_path])
+    with pytest.warns(UserWarning):
+        _, occupied_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            occupied_logs,
+            errors="warn",
+            create_report=True,
+        )
+    occupied_decisions = occupied_report["issues"].copy()
+    occupied_decisions.loc[
+        _issue_mask(occupied_decisions, "missing_awakening_time"),
+        "user_decision",
+    ] = ""
+    original_multi = _issue_mask(
+        occupied_decisions, "multiple_collection_dates"
+    ) & occupied_decisions["day"].eq("D1")
+    occupied_decisions.loc[original_multi, "user_decision"] = "change"
+    occupied_decisions.loc[original_multi, "user_decision_value"] = valid_mapping
+    with pytest.warns(UserWarning):
+        _, conflict_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            occupied_logs,
+            errors="warn",
+            create_report=True,
+            issue_decisions=occupied_decisions,
+        )
+    conflict_issues = conflict_report["issues"]
+    assert (
+        _issue_mask(conflict_issues, "multiple_collection_dates")
+        & conflict_issues["day"].eq("D2")
+    ).any()
+    assert _issue_mask(conflict_issues, "duplicate_scheduled_sample_events").any()
+
+
+def test_duplicate_registration_scans_are_grouped_and_left_unresolved(tmp_path):
+    first_path = tmp_path / "carwatch_demo_01_20250515.csv"
+    second_path = tmp_path / "carwatch_other_01_20250515.csv"
+    first_path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["first", "second"]),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    second_path.write_text(
+        _log_line(
+            1747282499999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "replacement"},
+        )
+    )
+
+    with pytest.warns(UserWarning) as caught:
+        summary = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs([first_path, second_path]),
+            errors="warn",
+        )
+
+    messages = [str(item.message) for item in caught]
+    duplicate_message = next(
+        message for message in messages if "duplicate events" in message
+    )
+    assert "participant='01'" in duplicate_message
+    assert first_path.name in duplicate_message
+    assert second_path.name in duplicate_message
+    samples = cw.logs.extract_sample_events_from_summary(summary)
+    assert not samples.loc[("01", "D1", "first"), "sampling_event_recorded"]
+
+
+def test_registration_conversion_deduplicates_csv_and_zip_copies(tmp_path):
+    content = _log_line(
+        1747282000000,
+        "study_metadata",
+        _study_metadata(["only"]),
+    ) + _log_line(
+        1747282435999,
+        "barcode_scanned",
+        {"sample_expected": "only", "sample_scanned": "only"},
+    )
+    csv_path = tmp_path / "carwatch_demo_01_20250515.csv"
+    csv_path.write_text(content)
+    zip_path = tmp_path / "copy.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(csv_path.name, content)
+
+    raw_logs = cw.io.load_raw_logs([csv_path, zip_path])
+    summary = cw.logs.convert_raw_logs_to_study_manager_summary(raw_logs)
+    samples = cw.logs.extract_sample_events_from_summary(summary)
+
+    assert samples["sampling_event_recorded"].sum() == 1
+
+
+def test_conversion_report_is_optional_tabular_and_deterministic(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["tube-x", "baseline"]),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "tube-x", "sample_scanned": "tube-x"},
+        )
+        + _log_line(
+            1747282499999,
+            "barcode_scanned",
+            {"sample_expected": "baseline", "sample_scanned": "baseline"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+
+    default_result = cw.logs.convert_raw_logs_to_study_manager_summary(raw_logs)
+    result, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        create_report=True,
+    )
+    _, repeated_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        create_report=True,
+    )
+    _, reversed_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs.iloc[::-1],
+        create_report=True,
+    )
+
+    assert isinstance(default_result, pd.DataFrame)
+    assert_frame_equal(result, default_result)
+    assert {key: value for key, value in report.items() if key != "issues"} == {
+        key: value for key, value in repeated_report.items() if key != "issues"
+    }
+    assert_frame_equal(report["issues"], repeated_report["issues"])
+    assert_frame_equal(report["issues"], reversed_report["issues"])
+    assert report["conversion_mode"] == "registration_metadata"
+    assert report["summary"] == {
+        "input_event_count": 3,
+        "input_participant_count": 1,
+        "input_source_file_count": 1,
+        "output_participant_count": 1,
+        "canonical_day_count": 1,
+        "expected_sample_position_count": 2,
+        "recorded_sample_event_count": 2,
+        "issue_count": 0,
+    }
+    assert report["issues"].index.names == ["participant", "code"]
+    assert report["issues"].columns.tolist() == [
+        "registration",
+        "registration_day",
+        "day",
+        "sample_position",
+        "sample_id",
+        "issue_id",
+        "message",
+        "details",
+        "proposed_action",
+        "proposed_action_description",
+        "resolution_status",
+        "user_decision",
+        "user_decision_value",
+    ]
+    assert report["protocol"] == [
+        {
+            "registration": 1,
+            "study_name": None,
+            "canonical_days": [{"registration_day": 1, "day": "D1"}],
+            "study_days": 1,
+            "saliva_ids": ["tube-x", "baseline"],
+            "saliva_times": ["0", "1"],
+            "saliva_absolute_times": [],
+            "check_duplicates": True,
+            "has_evening_salivette": False,
+            "order_source": "cohort_inference",
+        }
+    ]
+
+
+def test_conversion_report_keeps_warnings_and_groups_scan_decisions(tmp_path):
+    first_path = tmp_path / "carwatch_demo_01_20250515.csv"
+    second_path = tmp_path / "carwatch_other_01_20250516.csv"
+    first_path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["first"]),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    second_path.write_text(
+        _log_line(
+            1747368835999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "replacement"},
+        )
+    )
+
+    with pytest.warns(UserWarning) as caught:
+        summary, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs([first_path, second_path]),
+            errors="warn",
+            create_report=True,
+        )
+
+    assert len(caught) == 2
+    assert _issue_codes(report["issues"]).tolist() == [
+        "multiple_collection_dates",
+        "duplicate_scheduled_sample_events",
+    ]
+    multi_date = report["issues"].iloc[0]
+    assert report["issues"].index[0] == (
+        "01",
+        "multiple_collection_dates",
+    )
+    assert multi_date["day"] == "D1"
+    multi_date_details = json.loads(multi_date["details"])
+    assert multi_date_details["classification"] == "repeated_samples_across_dates"
+    assert [entry["date"] for entry in multi_date_details["dates"]] == [
+        "2025-05-15",
+        "2025-05-16",
+    ]
+    duplicate = report["issues"].iloc[1]
+    duplicate_details = json.loads(duplicate["details"])
+    assert duplicate_details["retained_occurrence"]["source_file"] == (first_path.name)
+    assert duplicate_details["other_occurrences"][0]["source_file"] == (
+        second_path.name
+    )
+    assert "actions" not in report
+    assert report["summary"]["recorded_sample_event_count"] == 0
+    assert pd.isna(summary.loc["01", ("D1", "first", "recorded_sample")])
+    assert pd.isna(summary.loc["01", ("D1", "day", "date")])
+
+
+def test_conversion_reports_non_increasing_sampling_times(tmp_path):
+    metadata = _study_metadata(["tube-1", "tube-2", "tube-3", "tube-4"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(1747282100000, "spontaneous_awakening", {"id": 0})
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-2",
+                "sample_scanned": "tube-2",
+                "barcode_value": "002",
+            },
+        )
+        + _log_line(
+            1747282535999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-3",
+                "sample_scanned": "tube-3",
+                "barcode_value": "003",
+            },
+        )
+        + _log_line(
+            1747282635999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-4",
+                "sample_scanned": "tube-4",
+                "barcode_value": "004",
+            },
+        )
+        + _log_line(
+            1747282735999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-1",
+                "sample_scanned": "tube-1",
+                "barcode_value": "001",
+            },
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+
+    with pytest.warns(UserWarning, match="sample-position order"):
+        unresolved, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+
+    issue = (
+        report["issues"]
+        .loc[_issue_mask(report["issues"], "non_increasing_sampling_times")]
+        .iloc[0]
+    )
+    details = json.loads(issue["details"])
+    assert issue["proposed_action"] == "drop_day"
+    assert issue["user_decision"] == "accept"
+    assert issue["resolution_status"] == "unresolved"
+    assert "\n" not in issue["message"]
+    assert [row["sample_position"] for row in details["recordings"]] == [1, 2, 3, 4]
+    assert details["non_increasing_transitions"][0]["from_sample_position"] == 1
+    assert details["sort_samples_by_time_available"] is True
+    assert pd.notna(unresolved.loc["01", ("D1", "tube-1", "sampling_time")])
+
+    dropped = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=report["issues"],
+    )
+    assert pd.isna(dropped.loc["01", ("D1", "day", "date")])
+    assert pd.isna(dropped.loc["01", ("D1", "tube-1", "sampling_time")])
+
+
+def test_conversion_can_sort_complete_scan_events_by_time(tmp_path):
+    metadata = _study_metadata(["tube-1", "tube-2", "tube-3", "tube-4"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-2",
+                "sample_scanned": "tube-2",
+                "barcode_value": "002",
+            },
+        )
+        + _log_line(
+            1747282535999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-3",
+                "sample_scanned": "tube-3",
+                "barcode_value": "003",
+            },
+        )
+        + _log_line(
+            1747282635999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-4",
+                "sample_scanned": "tube-4",
+                "barcode_value": "004",
+            },
+        )
+        + _log_line(
+            1747282735999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-1",
+                "sample_scanned": "tube-1",
+                "barcode_value": "001",
+            },
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    issue = _issue_mask(decisions, "non_increasing_sampling_times")
+    decisions.loc[issue, "user_decision"] = "change"
+    decisions.loc[issue, "user_decision_value"] = "sort_samples_by_time"
+
+    resolved, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=decisions,
+    )
+
+    times = [
+        resolved.loc["01", ("D1", sample, "sampling_time")]
+        for sample in ["tube-1", "tube-2", "tube-3", "tube-4"]
+    ]
+    assert times == sorted(times)
+    assert resolved.loc["01", ("D1", "tube-1", "barcode")] == "002"
+    assert resolved.loc["01", ("D1", "tube-1", "recorded_sample")] == "tube-2"
+    assert resolved.loc["01", ("D1", "tube-4", "barcode")] == "001"
+    resolved_issue = (
+        resolved_report["issues"]
+        .loc[
+            _issue_mask(
+                resolved_report["issues"],
+                "non_increasing_sampling_times",
+            )
+        ]
+        .iloc[0]
+    )
+    assert resolved_issue["resolution_status"] == "resolved"
+
+
+def test_conversion_report_keeps_exact_copy_deduplication_structural(tmp_path):
+    content = _log_line(
+        1747282000000,
+        "study_metadata",
+        _study_metadata(["only"]),
+    ) + _log_line(
+        1747282435999,
+        "barcode_scanned",
+        {"sample_expected": "only", "sample_scanned": "only"},
+    )
+    csv_path = tmp_path / "carwatch_demo_01_20250515.csv"
+    csv_path.write_text(content)
+    zip_path = tmp_path / "copy.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(csv_path.name, content)
+
+    _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs([csv_path, zip_path]),
+        create_report=True,
+    )
+    raw_logs = cw.io.load_raw_logs([zip_path, csv_path]).iloc[::-1]
+    _, reversed_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        create_report=True,
+    )
+
+    assert "actions" not in report
+    assert report["issues"].empty
+    assert report["summary"]["recorded_sample_event_count"] == 1
+    assert_frame_equal(report["issues"], reversed_report["issues"])
+
+
+def test_conversion_report_records_missing_manifest_registration(tmp_path):
+    first_config = _study_metadata(["first"])
+    second_config = _study_metadata(["second"], study_days=2)
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", first_config)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+
+    with pytest.warns(UserWarning):
+        summary, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(path),
+            protocol_manifest=[first_config, second_config],
+            errors="warn",
+            create_report=True,
+        )
+
+    assert report["protocol"][1]["order_source"] == "manifest"
+    issue = (
+        report["issues"]
+        .loc[_issue_mask(report["issues"], "manifest_registration_missing")]
+        .iloc[0]
+    )
+    assert report["issues"].index[0] == (
+        "01",
+        "manifest_registration_missing",
+    )
+    assert issue["registration"] == 2
+    assert json.loads(issue["details"])["canonical_days"] == ["D2", "D3"]
+    assert report["summary"]["canonical_day_count"] == 3
+    assert report["summary"]["expected_sample_position_count"] == 3
+    assert summary.loc["01", ("D2", "day", "registration")] == 2
+
+
+def test_issue_report_csv_roundtrip_and_accept_proposed_action(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    metadata["saliva_times"] = [0, 30]
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+        + _log_line(
+            1747282499999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "replacement"},
+        )
+        + _log_line(
+            1747282599999,
+            "barcode_scanned",
+            {"sample_expected": "second", "sample_scanned": "second"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        unresolved, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    assert pd.isna(unresolved.loc["01", ("D1", "first", "sampling_time")])
+
+    issues = report["issues"].copy()
+    issues.loc[
+        _issue_mask(issues, "duplicate_scheduled_sample_events"),
+        "user_decision",
+    ] = "accept"
+    issue_path = tmp_path / "conversion_issues.csv"
+    issues.drop(columns="user_decision_value").to_csv(issue_path)
+    loaded = cw.logs.load_conversion_issue_report(issue_path)
+
+    resolved, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=loaded,
+    )
+
+    assert loaded.index.names == ["participant", "code"]
+    assert loaded["user_decision_value"].eq("").all()
+    assert resolved.loc["01", ("D1", "first", "recorded_sample")] == "first"
+    assert resolved_report["issues"].iloc[0]["user_decision"] == "accept"
+    assert resolved_report["issues"].iloc[0]["proposed_action"] == (
+        "keep_earliest_scan"
+    )
+
+
+def test_prefilled_decisions_are_applied_only_when_report_is_submitted(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    metadata["saliva_times"] = [0, 30]
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(1747282410799, "spontaneous_awakening", {"id": 0})
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+
+    with pytest.warns(UserWarning):
+        unresolved, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+
+    issues = report["issues"]
+    assert issues["user_decision"].eq("accept").all()
+    assert issues["resolution_status"].eq("unresolved").all()
+    assert pd.isna(unresolved.loc["01", ("D1", "second", "sampling_time")])
+
+    diary_path = tmp_path / "manual_diary.csv"
+    diary_path.write_text(
+        "participant,day,date,awakening_time,sampling_time_1,sampling_time_2\n"
+        "01,D1,2025-05-15,06:13,06:13,06:43\n"
+    )
+    resolved, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=issues,
+        manual_diary=cw.io.load_manual_diary(diary_path),
+    )
+    assert resolved.loc["01", ("D1", "second", "sampling_time")] == pd.Timestamp(
+        "2025-05-15 06:43", tz="Europe/Berlin"
+    )
+    assert resolved_report["issues"]["resolution_status"].eq("resolved").all()
+
+    cleared = issues.copy()
+    cleared["user_decision"] = ""
+    with pytest.warns(UserWarning):
+        still_unresolved = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            issue_decisions=cleared,
+        )
+    assert pd.isna(still_unresolved.loc["01", ("D1", "second", "sampling_time")])
+
+
+def test_manual_awakening_time_enables_relative_sampling_time_patch(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    metadata["saliva_times"] = [0, 30]
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+
+    with pytest.warns(UserWarning):
+        unresolved, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+
+    issues = report["issues"].copy()
+    missing_awakening = _issue_mask(issues, "missing_awakening_time")
+    assert missing_awakening.sum() == 1
+    awakening_issue = issues.loc[missing_awakening].iloc[0]
+    assert awakening_issue["proposed_action"] == "use_manual_diary_awakening_time"
+    assert (
+        awakening_issue["proposed_action_description"]
+        == "Use the awakening time from the manual diary."
+    )
+    assert awakening_issue["user_decision"] == "accept"
+    assert awakening_issue["user_decision_value"] == ""
+    assert pd.isna(unresolved.loc["01", ("D1", "day", "awakening_time")])
+
+    invalid_default = issues.copy()
+    invalid_default.loc[missing_awakening, "user_decision"] = "change"
+    invalid_default.loc[missing_awakening, "user_decision_value"] = "use_default"
+    with pytest.raises(ValueError, match="only supported"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            issue_decisions=invalid_default,
+        )
+
+    without_anchor = issues.copy()
+    without_anchor.loc[missing_awakening, "user_decision"] = ""
+    missing_samples = _issue_mask(without_anchor, "missing_scheduled_sample_event")
+    without_anchor.loc[missing_samples, "user_decision"] = "change"
+    without_anchor.loc[missing_samples, "user_decision_value"] = "use_default"
+    with pytest.warns(UserWarning) as caught:
+        still_unresolved = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            issue_decisions=without_anchor,
+        )
+    assert any("patch was not applied" in str(item.message) for item in caught)
+    assert pd.isna(still_unresolved.loc["01", ("D1", "second", "sampling_time")])
+
+    diary_path = tmp_path / "manual_diary.csv"
+    diary_path.write_text(
+        "participant,day,date,awakening_time,sampling_time_1,sampling_time_2\n"
+        "01,D1,2025-05-15,06:00,06:00,06:30\n"
+    )
+    diary = cw.io.load_manual_diary(diary_path)
+    resolved = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=issues,
+        manual_diary=diary,
+    )
+
+    assert resolved.loc["01", ("D1", "day", "awakening_time")] == pd.Timestamp(
+        "2025-05-15 06:00", tz="Europe/Berlin"
+    )
+    assert resolved.loc["01", ("D1", "day", "awakening_type")] == "manual"
+    assert resolved.loc["01", ("D1", "second", "sampling_time")] == pd.Timestamp(
+        "2025-05-15 06:30", tz="Europe/Berlin"
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        ("2025/05/15 06:00", "YYYY-MM-DD HH:MM"),
+        ("2025-05-16 06:00", "does not match"),
+        ("2025-03-30 02:30", "ambiguous or nonexistent"),
+    ],
+)
+def test_manual_awakening_time_validates_local_timestamp(tmp_path, value, match):
+    metadata = _study_metadata(["first", "second"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    decisions.loc[
+        _issue_mask(decisions, "missing_awakening_time"),
+        "user_decision",
+    ] = "change"
+    decisions.loc[
+        _issue_mask(decisions, "missing_awakening_time"),
+        "user_decision_value",
+    ] = value
+
+    with pytest.raises(ValueError, match=match):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            issue_decisions=decisions,
+        )
+
+
+def test_manual_diary_sampling_time_takes_precedence_for_patch(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    metadata["saliva_times"] = [0, 30]
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(1747282410799, "spontaneous_awakening", {"id": 0})
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    diary_path = tmp_path / "manual_diary.csv"
+    diary_path.write_text(
+        "participant,day,date,awakening_time,sampling_time_1,sampling_time_2\n"
+        "01,D1,2025-05-15,06:00,06:13,07:45\n"
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    diary = cw.io.load_manual_diary(diary_path)
+    with pytest.warns(UserWarning):
+        unresolved, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+            manual_diary=diary,
+        )
+
+    assert pd.isna(unresolved.loc["01", ("D1", "second", "sampling_time")])
+    resolved = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=report["issues"],
+        sampling_schedule=[0, 90],
+        manual_diary=diary,
+    )
+
+    assert resolved.loc["01", ("D1", "first", "sampling_time")] == pd.Timestamp(
+        "2025-05-15 06:13:55", tz="Europe/Berlin"
+    )
+    assert resolved.loc["01", ("D1", "second", "sampling_time")] == pd.Timestamp(
+        "2025-05-15 07:45", tz="Europe/Berlin"
+    )
+
+
+def test_manual_diary_requires_matching_value_for_accepted_patch(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(1747282410799, "spontaneous_awakening", {"id": 0})
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    diary_path = tmp_path / "manual_diary.csv"
+    diary_path.write_text(
+        "participant,day,date,awakening_time,sampling_time_1,sampling_time_2\n"
+        "01,D1,2025-05-15,06:00,06:13,\n"
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    diary = cw.io.load_manual_diary(diary_path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+            manual_diary=diary,
+        )
+
+    with pytest.raises(ValueError, match="contains no 'sampling_time_2'"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            issue_decisions=report["issues"],
+            manual_diary=diary,
+        )
+
+
+def test_manual_diary_sampling_date_must_match_canonical_day(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(1747282410799, "spontaneous_awakening", {"id": 0})
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    diary_path = tmp_path / "manual_diary.csv"
+    diary_path.write_text(
+        "participant,day,date,awakening_time,sampling_time_1,sampling_time_2\n"
+        "01,D1,2025-05-16,06:00,06:13,06:45\n"
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    diary = cw.io.load_manual_diary(diary_path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+            manual_diary=diary,
+        )
+
+    with pytest.raises(
+        ValueError, match="does not match the canonical collection date"
+    ):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            issue_decisions=report["issues"],
+            manual_diary=diary,
+        )
+
+
+def test_manual_diary_rejects_nonexistent_local_time_when_patching(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    metadata_timestamp = int(
+        pd.Timestamp("2025-03-30 01:00", tz="Europe/Berlin").timestamp() * 1000
+    )
+    scan_timestamp = int(
+        pd.Timestamp("2025-03-30 01:30", tz="Europe/Berlin").timestamp() * 1000
+    )
+    path = tmp_path / "carwatch_demo_01_20250330.csv"
+    path.write_text(
+        _log_line(metadata_timestamp, "study_metadata", metadata)
+        + _log_line(
+            scan_timestamp,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    diary_path = tmp_path / "manual_diary.csv"
+    diary_path.write_text(
+        "participant,day,date,awakening_time,sampling_time_1,sampling_time_2\n"
+        "01,D1,2025-03-30,02:30,02:30,03:30\n"
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    diary = cw.io.load_manual_diary(diary_path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+            manual_diary=diary,
+        )
+
+    with pytest.raises(ValueError, match="ambiguous or nonexistent"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            issue_decisions=report["issues"],
+            manual_diary=diary,
+        )
+
+
+def test_issue_report_loader_accepts_participant_only_index(tmp_path):
+    issues = pd.DataFrame(
+        {
+            "code": ["missing_scheduled_sample_event"],
+            "issue_id": ["issue-1"],
+            "user_decision": ["accept"],
+        },
+        index=pd.Index(["01"], name="participant"),
+    )
+    path = tmp_path / "issues.csv"
+    issues.to_csv(path)
+
+    loaded = cw.logs.load_conversion_issue_report(path)
+
+    assert loaded.index.names == ["participant", "code"]
+    assert loaded.index.tolist() == [("01", "missing_scheduled_sample_event")]
+
+
+def test_accept_overrides_invalid_expected_sample_with_recorded_sample(tmp_path):
+    metadata = _study_metadata(["tube-x", "baseline"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "invalid",
+                "sample_scanned": "tube-x",
+                "barcode_value": "001",
+            },
+        )
+        + _log_line(
+            1747283335999,
+            "barcode_scanned",
+            {
+                "sample_expected": "baseline",
+                "sample_scanned": "baseline",
+                "barcode_value": "002",
+            },
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning, match="absent from active"):
+        unresolved, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+
+    assert _issue_codes(report["issues"]).tolist() == [
+        "expected_sample_not_in_active_metadata"
+    ]
+    issue = report["issues"].iloc[0]
+    assert issue["proposed_action"] == "override_expected_sample"
+    assert "'invalid'" in issue["proposed_action_description"]
+    assert "'tube-x'" in issue["proposed_action_description"]
+    assert pd.isna(unresolved.loc["01", ("D1", "tube-x", "sampling_time")])
+
+    decisions = report["issues"].copy()
+    decisions["user_decision"] = "accept"
+    resolved, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=decisions,
+    )
+
+    assert resolved.loc["01", ("D1", "tube-x", "barcode")] == "001"
+    assert resolved.loc["01", ("D1", "tube-x", "recorded_sample")] == "tube-x"
+    assert resolved_report["issues"]["user_decision"].tolist() == ["accept"]
+
+
+def test_manual_override_uses_exact_registered_sample_id(tmp_path):
+    metadata = _study_metadata(["tube-q", "baseline"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "invalid",
+                "sample_scanned": "also-invalid",
+                "barcode_value": "001",
+            },
+        )
+        + _log_line(
+            1747283335999,
+            "barcode_scanned",
+            {
+                "sample_expected": "baseline",
+                "sample_scanned": "baseline",
+                "barcode_value": "002",
+            },
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    decisions.loc[
+        _issue_mask(decisions, "missing_awakening_time"),
+        "user_decision",
+    ] = ""
+    invalid = _issue_mask(decisions, "expected_sample_not_in_active_metadata")
+    decisions.loc[invalid, "user_decision"] = "override_expected_sample"
+    decisions.loc[invalid, "user_decision_value"] = "tube-q"
+
+    resolved = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=decisions,
+    )
+
+    assert resolved.loc["01", ("D1", "tube-q", "barcode")] == "001"
+    assert resolved.loc["01", ("D1", "tube-q", "recorded_sample")] == "also-invalid"
+
+
+@pytest.mark.parametrize("target", ["", "unknown"])
+def test_manual_override_rejects_empty_or_unknown_target(tmp_path, target):
+    metadata = _study_metadata(["known"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "invalid", "sample_scanned": "invalid"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    decisions.loc[
+        _issue_mask(decisions, "missing_awakening_time"),
+        "user_decision",
+    ] = ""
+    invalid = _issue_mask(decisions, "expected_sample_not_in_active_metadata")
+    decisions.loc[invalid, "user_decision"] = "override_expected_sample"
+    decisions.loc[invalid, "user_decision_value"] = target
+
+    match = "non-empty" if not target else "outside the active registration"
+    with pytest.raises(ValueError, match=match):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            issue_decisions=decisions,
+        )
+
+
+def test_manual_override_to_occupied_target_reports_duplicate(tmp_path):
+    metadata = _study_metadata(["known"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "invalid", "sample_scanned": "known"},
+        )
+        + _log_line(
+            1747283335999,
+            "barcode_scanned",
+            {"sample_expected": "known", "sample_scanned": "known"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    invalid_issue = (
+        report["issues"]
+        .loc[_issue_mask(report["issues"], "expected_sample_not_in_active_metadata")]
+        .iloc[0]
+    )
+    assert invalid_issue["proposed_action"] == "drop_sample"
+    decisions = report["issues"].copy()
+    invalid = _issue_mask(decisions, "expected_sample_not_in_active_metadata")
+    decisions.loc[invalid, "user_decision"] = "override_expected_sample"
+    decisions.loc[invalid, "user_decision_value"] = "known"
+
+    with pytest.warns(UserWarning, match="duplicate events"):
+        unresolved, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+            issue_decisions=decisions,
+        )
+
+    assert "duplicate_scheduled_sample_events" in set(
+        _issue_codes(resolved_report["issues"])
+    )
+    assert pd.isna(unresolved.loc["01", ("D1", "known", "sampling_time")])
+
+
+def test_accept_reassigns_duplicate_scan_to_missing_recorded_sample(tmp_path):
+    metadata = _study_metadata(["tube-3", "tube-4"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-3",
+                "sample_scanned": "tube-3",
+                "barcode_value": "003",
+            },
+        )
+        + _log_line(
+            1747283335999,
+            "barcode_scanned",
+            {
+                "sample_expected": "tube-3",
+                "sample_scanned": "tube-4",
+                "barcode_value": "004",
+            },
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning, match="duplicate events"):
+        unresolved, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+
+    assert _issue_codes(report["issues"]).tolist() == [
+        "duplicate_scheduled_sample_events"
+    ]
+    issue = report["issues"].iloc[0]
+    assert issue["proposed_action"] == "reassign_to_recorded_sample"
+    assert json.loads(issue["details"])["proposed_reassignment"]["to_sample"] == (
+        "tube-4"
+    )
+    assert pd.isna(unresolved.loc["01", ("D1", "tube-3", "sampling_time")])
+    assert pd.isna(unresolved.loc["01", ("D1", "tube-4", "sampling_time")])
+
+    decisions = report["issues"].copy()
+    decisions["user_decision"] = "accept"
+    resolved, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=decisions,
+    )
+
+    assert resolved.loc["01", ("D1", "tube-3", "barcode")] == "003"
+    assert resolved.loc["01", ("D1", "tube-4", "barcode")] == "004"
+    assert resolved.loc["01", ("D1", "tube-4", "recorded_sample")] == "tube-4"
+    assert resolved_report["summary"]["recorded_sample_event_count"] == 2
+    assert resolved_report["issues"]["user_decision"].tolist() == ["accept"]
+
+
+def test_duplicate_scan_does_not_propose_reassignment_to_recorded_target(tmp_path):
+    metadata = _study_metadata(["tube-3", "tube-4"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "tube-3", "sample_scanned": "tube-3"},
+        )
+        + _log_line(
+            1747283335999,
+            "barcode_scanned",
+            {"sample_expected": "tube-3", "sample_scanned": "tube-4"},
+        )
+        + _log_line(
+            1747284235999,
+            "barcode_scanned",
+            {"sample_expected": "tube-4", "sample_scanned": "tube-4"},
+        )
+    )
+
+    with pytest.warns(UserWarning, match="duplicate events"):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(path),
+            errors="warn",
+            create_report=True,
+        )
+
+    assert report["issues"].iloc[0]["proposed_action"] == "keep_earliest_scan"
+
+
+def test_keep_decision_preserves_raw_conflict_and_leaves_summary_empty(tmp_path):
+    metadata = _study_metadata(["first"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+        + _log_line(
+            1747282499999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "replacement"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    decisions["user_decision"] = "keep"
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=decisions,
+    )
+
+    assert pd.isna(result.loc["01", ("D1", "first", "sampling_time")])
+    details = json.loads(report["issues"].iloc[0]["details"])
+    assert len(details["occurrences"]) == 2
+
+
+def test_drop_sample_decision_clears_only_the_affected_sample(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+        + _log_line(
+            1747282499999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "replacement"},
+        )
+        + _log_line(
+            1747282599999,
+            "barcode_scanned",
+            {"sample_expected": "second", "sample_scanned": "second"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    decisions["user_decision"] = "drop_sample"
+
+    result, resolved_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=decisions,
+    )
+
+    assert result.loc["01", ("D1", "first")].isna().all()
+    assert pd.notna(result.loc["01", ("D1", "second", "sampling_time")])
+    assert resolved_report["summary"]["recorded_sample_event_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("metadata_times", "fallback", "expected_minutes"),
+    [
+        ([0, 30], [0, 90], 30),
+        ([], [0, 45], 45),
+    ],
+)
+def test_sampling_time_use_default_uses_metadata_schedule_then_fallback(
+    tmp_path,
+    metadata_times,
+    fallback,
+    expected_minutes,
+):
+    metadata = _study_metadata(["first", "second"])
+    metadata["saliva_times"] = metadata_times
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(1747282410799, "spontaneous_awakening", {"id": 0})
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    decisions.loc[
+        _issue_mask(decisions, "missing_scheduled_sample_event"),
+        "user_decision",
+    ] = "change"
+    decisions.loc[
+        _issue_mask(decisions, "missing_scheduled_sample_event"),
+        "user_decision_value",
+    ] = "use_default"
+    diary_path = tmp_path / "manual_diary.csv"
+    diary_path.write_text(
+        "participant,day,date,awakening_time,sampling_time_1,sampling_time_2\n"
+        "01,D1,2025-05-15,,,\n"
+    )
+    diary = cw.io.load_manual_diary(diary_path)
+    missing_issue = (
+        report["issues"]
+        .loc[_issue_mask(report["issues"], "missing_scheduled_sample_event")]
+        .iloc[0]
+    )
+    assert missing_issue["proposed_action"] == "use_manual_diary_sampling_time"
+    assert (
+        missing_issue["proposed_action_description"]
+        == "Use the sampling time from the manual diary."
+    )
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=decisions,
+        sampling_schedule=fallback,
+        manual_diary=diary,
+    )
+
+    awakening = result.loc["01", ("D1", "day", "awakening_time")]
+    assert result.loc["01", ("D1", "second", "sampling_time")] == (
+        awakening + pd.Timedelta(minutes=expected_minutes)
+    )
+
+
+def test_sampling_time_use_default_uses_registered_absolute_time(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    metadata["saliva_times"] = []
+    metadata["saliva_absolute_times"] = ["06:15", "07:05"]
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    missing = _issue_mask(decisions, "missing_scheduled_sample_event")
+    decisions.loc[missing, "user_decision"] = "change"
+    decisions.loc[missing, "user_decision_value"] = "use_default"
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=decisions,
+    )
+
+    assert result.loc["01", ("D1", "second", "sampling_time")] == pd.Timestamp(
+        "2025-05-15 07:05", tz="Europe/Berlin"
+    )
+
+
+@pytest.mark.parametrize(
+    ("column", "legacy_value"),
+    [
+        ("proposed_action", "patch_sampling_time"),
+        ("proposed_action", "patch_awakening_time"),
+        ("user_decision_value", "patch_sampling_time"),
+        ("user_decision_value", "patch_awakening_time"),
+    ],
+)
+def test_legacy_diary_actions_are_rejected(tmp_path, column, legacy_value):
+    issues = pd.DataFrame(
+        {
+            "participant": ["01"],
+            "code": ["missing_scheduled_sample_event"],
+            "issue_id": ["issue-1"],
+            "proposed_action": ["use_manual_diary_sampling_time"],
+            "user_decision": ["change"],
+            "user_decision_value": ["use_default"],
+        }
+    )
+    issues[column] = legacy_value
+    path = tmp_path / "issues.csv"
+    issues.to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="obsolete"):
+        cw.logs.load_conversion_issue_report(path)
+
+
+def test_patch_user_decision_is_rejected():
+    issues = pd.DataFrame(
+        {
+            "participant": ["01"],
+            "code": ["missing_scheduled_sample_event"],
+            "issue_id": ["issue-1"],
+            "user_decision": ["patch"],
+            "user_decision_value": [""],
+        }
+    )
+
+    with pytest.raises(ValueError, match="unsupported"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(
+                Path(__file__).parents[1]
+                / "examples"
+                / "data"
+                / "carwatch_demo_VP01_20250515.csv"
+            ),
+            issue_decisions=issues,
+        )
+
+
+def test_drop_day_decision_clears_participant_day(tmp_path):
+    first_path = tmp_path / "carwatch_demo_01_20250515.csv"
+    second_path = tmp_path / "carwatch_other_01_20250516.csv"
+    first_path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["first", "second"]),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    second_path.write_text(
+        _log_line(
+            1747368835999,
+            "barcode_scanned",
+            {"sample_expected": "second", "sample_scanned": "second"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs([first_path, second_path])
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    decisions["user_decision"] = "drop_day"
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=decisions,
+    )
+
+    assert result.loc["01", "D1"].isna().all()
+
+
+def test_drop_participant_decision_removes_summary_row(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+        + _log_line(
+            1747282499999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "replacement"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    decisions["user_decision"] = ""
+    decisions.iloc[0, decisions.columns.get_loc("user_decision")] = "drop_participant"
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=decisions,
+    )
+
+    assert result.empty
+
+
+def test_issue_decisions_reject_invalid_value_and_stale_id(tmp_path):
+    issues = pd.DataFrame(
+        {
+            "participant": ["01"],
+            "issue_id": ["stale-1"],
+            "user_decision": ["invent"],
+        }
+    )
+    with pytest.raises(ValueError, match="unsupported"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(
+                Path(__file__).parents[1]
+                / "examples"
+                / "data"
+                / "carwatch_demo_VP01_20250515.csv"
+            ),
+            issue_decisions=issues,
+        )
+
+    issues["user_decision"] = "accept"
+    with pytest.raises(ValueError, match="not reproduced"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(
+                Path(__file__).parents[1]
+                / "examples"
+                / "data"
+                / "carwatch_demo_VP01_20250515.csv"
+            ),
+            issue_decisions=issues,
+        )
+
+
+def test_conversion_report_preserves_strict_failure(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            1747282000000,
+            "study_metadata",
+            _study_metadata(["expected"]),
+        )
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "unknown", "sample_scanned": "unknown"},
+        )
+    )
+
+    with pytest.raises(
+        SchemaError,
+        match="absent from active registration metadata",
+    ):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(path),
+            create_report=True,
+        )
+
+
+def test_metadata_free_conversion_report_is_not_supported(tmp_path):
+    path = tmp_path / "carwatch_logs_01.csv"
+    path.write_text(
+        '1747282435999;local;barcode_scanned;{"id":0,"saliva_id":1,"barcode_value":"001"}\n'
+        '1747284231091;local;barcode_scanned;{"id":1,"saliva_id":1,"barcode_value":"002"}\n'
+    )
+
+    with pytest.raises(SchemaError, match="Metadata-free legacy conversion"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            cw.io.load_raw_logs(path),
+            create_report=True,
+        )
 
 
 def test_extractors_validate_input_schema():

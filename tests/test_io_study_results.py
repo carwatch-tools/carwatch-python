@@ -18,6 +18,176 @@ def _write_csv(tmp_path, content=STUDY_RESULTS):
     return path
 
 
+def _canonical_study_results():
+    columns = pd.MultiIndex.from_tuples(
+        [
+            ("D1", "day", "date"),
+            ("D1", "day", "awakening_time"),
+            ("D1", "day", "awakening_type"),
+            ("D1", "day", "mismatch_summary"),
+            ("D1", "day", "registration"),
+            ("D1", "day", "study_name"),
+            ("D1", "day", "registration_day"),
+            ("D1", "day", "registration_sources"),
+            ("D1", "day", "possible_reregistration"),
+            ("D1", "tube-x", "sampling_time"),
+            ("D1", "tube-x", "barcode"),
+            ("D1", "tube-x", "recorded_sample"),
+            ("D1", "tube-x", "sample_position"),
+            ("D1", "tube-x", "day_expected"),
+            ("D1", "tube-x", "day_scanned"),
+        ],
+        names=["day", "sample", "variable"],
+    )
+    index = pd.Index(["01", "02"], name="participant", dtype="string")
+    data = pd.DataFrame(index=index, columns=columns)
+    for participant, date, awakening, sampling in [
+        ("01", "2025-05-15", "2025-05-15 06:00", "2025-05-15 06:05"),
+        ("02", "2025-05-16", "2025-05-16 07:00", None),
+    ]:
+        data.loc[participant, ("D1", "day", "date")] = pd.Timestamp(
+            date, tz="Europe/Berlin"
+        )
+        data.loc[participant, ("D1", "day", "awakening_time")] = pd.Timestamp(
+            awakening, tz="Europe/Berlin"
+        )
+        data.loc[participant, ("D1", "tube-x", "sampling_time")] = (
+            pd.Timestamp(sampling, tz="Europe/Berlin") if sampling else pd.NaT
+        )
+    for column in [
+        ("D1", "day", "date"),
+        ("D1", "day", "awakening_time"),
+        ("D1", "tube-x", "sampling_time"),
+    ]:
+        data[column] = pd.array(
+            data[column],
+            dtype="datetime64[ns, Europe/Berlin]",
+        )
+    string_columns = [
+        ("D1", "day", "awakening_type"),
+        ("D1", "day", "mismatch_summary"),
+        ("D1", "day", "study_name"),
+        ("D1", "day", "registration_sources"),
+        ("D1", "tube-x", "barcode"),
+        ("D1", "tube-x", "recorded_sample"),
+    ]
+    for column in string_columns:
+        data[column] = pd.array([pd.NA, pd.NA], dtype="string")
+    data[("D1", "day", "awakening_type")] = pd.array(
+        ["self-report", "alarm"], dtype="string"
+    )
+    data[("D1", "day", "study_name")] = pd.array(
+        ["study-one", "study-one"], dtype="string"
+    )
+    data[("D1", "day", "registration_sources")] = pd.array(
+        ["log-01.csv", "log-02.csv"], dtype="string"
+    )
+    data[("D1", "tube-x", "barcode")] = pd.array(["0010101", pd.NA], dtype="string")
+    data[("D1", "tube-x", "recorded_sample")] = pd.array(
+        ["tube-x", pd.NA], dtype="string"
+    )
+    for column in [
+        ("D1", "day", "registration"),
+        ("D1", "day", "registration_day"),
+        ("D1", "tube-x", "sample_position"),
+        ("D1", "tube-x", "day_expected"),
+        ("D1", "tube-x", "day_scanned"),
+    ]:
+        data[column] = pd.array([1, 1], dtype="Int64")
+    data[("D1", "day", "possible_reregistration")] = pd.array(
+        [False, True], dtype="boolean"
+    )
+    return data
+
+
+def test_load_study_results_round_trips_canonical_dataframe(tmp_path):
+    expected = _canonical_study_results()
+    path = tmp_path / "canonical_study_results.csv"
+    expected.to_csv(path)
+
+    result = cw.io.load_study_results(path)
+
+    pd.testing.assert_frame_equal(result, expected)
+    assert result.loc["01", ("D1", "tube-x", "barcode")] == "0010101"
+
+
+def test_load_study_results_simple_keeps_analysis_and_merge_fields(tmp_path):
+    path = tmp_path / "canonical_study_results.csv"
+    _canonical_study_results().to_csv(path)
+
+    result = cw.io.load_study_results(path, simple=True)
+
+    assert result.columns.tolist() == [
+        ("D1", "day", "date"),
+        ("D1", "day", "awakening_time"),
+        ("D1", "day", "awakening_type"),
+        ("D1", "day", "mismatch_summary"),
+        ("D1", "tube-x", "sampling_time"),
+        ("D1", "tube-x", "recorded_sample"),
+        ("D1", "tube-x", "sample_position"),
+    ]
+    assert result.columns.names == ["day", "sample", "variable"]
+    assert result.index.name == "participant"
+
+    saliva = pd.DataFrame(
+        {"cortisol": [1.5, 2.5]},
+        index=pd.MultiIndex.from_tuples(
+            [("01", "D1", 1), ("02", "D1", 1)],
+            names=["participant", "day", "sample_position"],
+        ),
+    )
+    merged = cw.merge_saliva(result, saliva, match_on="position")
+    assert merged["cortisol"].tolist() == [1.5, 2.5]
+
+
+def test_load_study_results_rejects_non_boolean_simple(tmp_path):
+    path = tmp_path / "canonical_study_results.csv"
+    _canonical_study_results().to_csv(path)
+
+    with pytest.raises(TypeError, match="simple"):
+        cw.io.load_study_results(path, simple="yes")
+
+
+def test_load_study_results_rejects_flat_study_manager_export(tmp_path):
+    with pytest.raises(SchemaError, match="header|column levels"):
+        cw.io.load_study_results(_write_csv(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "match"),
+    [
+        (("D1", "day", "registration"), "one", "integer"),
+        (("D1", "day", "possible_reregistration"), "maybe", "boolean"),
+        (("D1", "tube-x", "sampling_time"), "06:00", "timestamp"),
+    ],
+)
+def test_load_study_results_rejects_invalid_typed_values(
+    tmp_path, column, value, match
+):
+    data = _canonical_study_results()
+    data[column] = data[column].astype("object")
+    data.loc["01", column] = value
+    path = tmp_path / "invalid_study_results.csv"
+    data.to_csv(path)
+
+    with pytest.raises(SchemaError, match=match):
+        cw.io.load_study_results(path)
+
+
+def test_load_study_results_rejects_duplicate_participants(tmp_path):
+    data = _canonical_study_results()
+    data.index = pd.Index(["01", "01"], name="participant")
+    path = tmp_path / "duplicate_participants.csv"
+    data.to_csv(path)
+
+    with pytest.raises(SchemaError, match="duplicate"):
+        cw.io.load_study_results(path)
+
+
+def test_load_study_results_is_public():
+    assert callable(cw.io.load_study_results)
+
+
 def test_load_study_manager_export_returns_wide_multiindex_columns(tmp_path):
     result = cw.io.load_study_manager_export(_write_csv(tmp_path))
 

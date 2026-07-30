@@ -6,6 +6,11 @@ import re
 from pathlib import Path
 
 import pandas as pd
+from pytz.exceptions import (
+    AmbiguousTimeError,
+    NonExistentTimeError,
+    UnknownTimeZoneError,
+)
 
 from carwatch.exceptions import SchemaError
 
@@ -23,6 +28,172 @@ _DAY_VARIABLES = (
 )
 _SAMPLE_VARIABLES = ("sampling_time", "barcode", "recorded_sample")
 _COLUMN_LEVELS = ["day", "sample", "variable"]
+_TIMESTAMP_VARIABLES = {"date", "awakening_time", "sampling_time"}
+_INTEGER_VARIABLES = {
+    "registration",
+    "registration_day",
+    "sample_position",
+    "day_expected",
+    "day_scanned",
+}
+_BOOLEAN_VARIABLES = {"possible_reregistration"}
+_STRING_VARIABLES = {
+    *_DAY_VARIABLES,
+    *_SAMPLE_VARIABLES,
+    "study_name",
+    "registration_sources",
+}
+_SUPPORTED_RESULT_VARIABLES = (
+    _TIMESTAMP_VARIABLES | _INTEGER_VARIABLES | _BOOLEAN_VARIABLES | _STRING_VARIABLES
+)
+_CANONICAL_DAY = re.compile(r"^D[1-9]\d*$")
+_SAVED_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}(?:$|[ T])")
+_SIMPLE_DAY_VARIABLES = {
+    "date",
+    "awakening_time",
+    "awakening_type",
+    "mismatch_summary",
+}
+_SIMPLE_SAMPLE_VARIABLES = {
+    "sampling_time",
+    "recorded_sample",
+    "sample_position",
+}
+
+
+def load_study_results(
+    path: str | Path,
+    *,
+    tz: str = "Europe/Berlin",
+    simple: bool = False,
+) -> pd.DataFrame:
+    """Load a saved canonical CARWatch study-results dataframe.
+
+    Use this function to restore the dataframe returned by
+    :func:`carwatch.logs.convert_raw_logs_to_study_manager_summary` after it was
+    saved with :meth:`pandas.DataFrame.to_csv`. The CSV contains three header
+    rows for the column levels ``day``, ``sample``, and ``variable``, followed
+    by the participant index. This format differs from the flat CSV produced by
+    the CARWatch Study Manager, which is loaded with
+    :func:`load_study_manager_export`.
+
+    The loader reconstructs the participant index and column
+    :class:`pandas.MultiIndex`. It also restores timezone-aware dates and
+    timestamps, nullable integers and booleans, and nullable strings. Empty
+    cells remain missing values. Participant and sample identifiers remain
+    opaque strings.
+
+    Parameters
+    ----------
+    path
+        CSV created from a canonical CARWatch study-results dataframe using
+        ``study_results.to_csv(path)``.
+    tz
+        Study timezone. Timestamp values containing an offset are converted to
+        this timezone. Timestamp values without an offset are interpreted in
+        this timezone. Ambiguous or nonexistent local times are rejected.
+    simple
+        Return only fields required for the usual downstream analysis and
+        saliva-merging workflow. Day-level fields are ``date``,
+        ``awakening_time``, ``awakening_type``, and ``mismatch_summary``.
+        Sample-level fields are ``sampling_time``, ``recorded_sample``, and
+        ``sample_position``. The scheduled sample remains available from the
+        ``sample`` column level. ``recorded_sample`` supports physical-ID
+        matching and swap correction; ``sample_position`` supports positional
+        laboratory matching.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per participant, indexed by ``participant``, with the original
+        three column levels ``day``, ``sample``, and ``variable``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``path`` does not exist.
+    ValueError
+        If ``path`` is not a CSV file or ``tz`` is invalid.
+    TypeError
+        If ``simple`` is not boolean.
+    carwatch.exceptions.SchemaError
+        If the saved dataframe has malformed headers, participant IDs,
+        canonical days, variables, or values.
+
+    Notes
+    -----
+    This function is the CSV round-trip counterpart of the raw-log converter:
+
+    >>> study_results.to_csv("study_results.csv")
+    >>> restored = load_study_results("study_results.csv")
+
+    CSV does not store arbitrary pandas extension dtypes. The loader therefore
+    derives each dtype from the canonical ``variable`` level rather than using
+    value-based inference. Barcodes such as ``"0010101"`` consequently remain
+    strings with leading zeros.
+
+    """
+    path = Path(path)
+    if not isinstance(simple, bool):
+        raise TypeError("'simple' must be a boolean.")
+    if not path.exists():
+        raise FileNotFoundError(f"Study results file does not exist: {path}")
+    if path.suffix.lower() != ".csv":
+        raise ValueError("Study results must be supplied as a CSV file.")
+    try:
+        pd.Timestamp("2000-01-01").tz_localize(tz)
+    except UnknownTimeZoneError as error:
+        raise ValueError(f"Invalid study timezone: {tz!r}.") from error
+
+    try:
+        data = pd.read_csv(
+            path,
+            header=[0, 1, 2],
+            index_col=0,
+            dtype="string",
+            keep_default_na=False,
+        )
+    except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
+        raise SchemaError(
+            "Saved study results require three CSV header rows named "
+            "'day', 'sample', and 'variable'."
+        ) from error
+    _validate_saved_study_results(data)
+
+    participant_values = data.index.astype("string").str.strip()
+    if participant_values.isna().any() or (participant_values == "").any():
+        raise SchemaError("Participant IDs must not be empty.")
+    participant_index = pd.Index(
+        participant_values,
+        name="participant",
+        dtype="string",
+    )
+    if participant_index.has_duplicates:
+        duplicates = participant_index[participant_index.duplicated()].unique().tolist()
+        raise SchemaError(
+            f"Saved study results contain duplicate participant IDs: {duplicates}"
+        )
+    data.index = participant_index
+
+    for column in data.columns:
+        variable = str(column[-1])
+        if variable in _TIMESTAMP_VARIABLES:
+            data[column] = _parse_saved_timestamps(
+                data[column],
+                column=column,
+                tz=tz,
+                require_midnight=variable == "date",
+            )
+        elif variable in _INTEGER_VARIABLES:
+            data[column] = _parse_saved_integers(data[column], column=column)
+        elif variable in _BOOLEAN_VARIABLES:
+            data[column] = _parse_saved_booleans(data[column], column=column)
+        else:
+            data[column] = pd.array(
+                data[column].replace("", pd.NA),
+                dtype="string",
+            )
+    return _select_simple_study_results(data) if simple else data
 
 
 def load_study_manager_export(
@@ -95,6 +266,169 @@ def load_study_manager_export(
     result = pd.DataFrame(rows, index=participant_index).reindex(columns=column_order)
     result.columns = pd.MultiIndex.from_tuples(column_order, names=_COLUMN_LEVELS)
     return _set_string_dtypes(result)
+
+
+def _validate_saved_study_results(data: pd.DataFrame) -> None:
+    if data.empty:
+        raise SchemaError("Saved study results do not contain any participants.")
+    if not isinstance(data.columns, pd.MultiIndex) or data.columns.nlevels != 3:
+        raise SchemaError(
+            "Saved study results require three column levels: "
+            "'day', 'sample', and 'variable'."
+        )
+    if list(data.columns.names) != _COLUMN_LEVELS:
+        raise SchemaError(
+            "Saved study-result column levels must be named "
+            f"{_COLUMN_LEVELS}; found {list(data.columns.names)}."
+        )
+    if data.index.name != "participant":
+        raise SchemaError(
+            "Saved study results require an index named 'participant'; "
+            f"found {data.index.name!r}."
+        )
+    if data.columns.has_duplicates:
+        duplicates = data.columns[data.columns.duplicated()].unique().tolist()
+        raise SchemaError(
+            f"Saved study results contain duplicate columns: {duplicates}"
+        )
+
+    invalid_days = sorted(
+        {
+            str(day)
+            for day in data.columns.get_level_values("day")
+            if _CANONICAL_DAY.fullmatch(str(day)) is None
+        }
+    )
+    if invalid_days:
+        raise SchemaError(
+            "Saved study results contain invalid canonical day identifiers: "
+            f"{invalid_days}. Expected values such as 'D1' or 'D2'."
+        )
+    invalid_variables = sorted(
+        set(map(str, data.columns.get_level_values("variable"))).difference(
+            _SUPPORTED_RESULT_VARIABLES
+        )
+    )
+    if invalid_variables:
+        raise SchemaError(
+            f"Saved study results contain unsupported variables: {invalid_variables}."
+        )
+    invalid_placements = []
+    for day, sample, variable in data.columns:
+        day_level = str(sample) == _DAY_SAMPLE
+        sample_variable = str(variable) in {
+            *_SAMPLE_VARIABLES,
+            "sample_position",
+            "day_expected",
+            "day_scanned",
+        }
+        if day_level == sample_variable:
+            invalid_placements.append((str(day), str(sample), str(variable)))
+    if invalid_placements:
+        raise SchemaError(
+            "Saved study results place variables at the wrong day/sample level: "
+            f"{invalid_placements}."
+        )
+
+
+def _select_simple_study_results(data: pd.DataFrame) -> pd.DataFrame:
+    columns = [
+        column
+        for column in data.columns
+        if (column[1] == _DAY_SAMPLE and column[2] in _SIMPLE_DAY_VARIABLES)
+        or (column[1] != _DAY_SAMPLE and column[2] in _SIMPLE_SAMPLE_VARIABLES)
+    ]
+    return data.loc[:, columns].copy()
+
+
+def _parse_saved_timestamps(
+    values: pd.Series,
+    *,
+    column: tuple[str, str, str],
+    tz: str,
+    require_midnight: bool,
+) -> pd.Series:
+    parsed = []
+    for participant, value in values.items():
+        if pd.isna(value) or not str(value).strip():
+            parsed.append(pd.NaT)
+            continue
+        if _SAVED_TIMESTAMP.match(str(value).strip()) is None:
+            raise SchemaError(
+                "Invalid saved study-result timestamp: "
+                f"participant={participant!r}, column={column!r}, value={value!r}."
+            )
+        try:
+            timestamp = pd.Timestamp(str(value).strip())
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.tz_localize(
+                    tz,
+                    ambiguous="raise",
+                    nonexistent="raise",
+                )
+            else:
+                timestamp = timestamp.tz_convert(tz)
+        except (
+            AmbiguousTimeError,
+            NonExistentTimeError,
+            TypeError,
+            ValueError,
+        ) as error:
+            raise SchemaError(
+                "Invalid saved study-result timestamp: "
+                f"participant={participant!r}, column={column!r}, value={value!r}."
+            ) from error
+        if require_midnight and timestamp != timestamp.normalize():
+            raise SchemaError(
+                "Saved study-result dates must represent local midnight: "
+                f"participant={participant!r}, column={column!r}, value={value!r}."
+            )
+        parsed.append(timestamp)
+    try:
+        array = pd.array(parsed, dtype=f"datetime64[ns, {tz}]")
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Invalid study timezone: {tz!r}.") from error
+    return pd.Series(array, index=values.index, name=values.name)
+
+
+def _parse_saved_integers(
+    values: pd.Series, *, column: tuple[str, str, str]
+) -> pd.Series:
+    cleaned = values.replace("", pd.NA)
+    numeric = pd.to_numeric(cleaned, errors="coerce")
+    invalid = cleaned.notna() & (numeric.isna() | numeric.mod(1).fillna(0).ne(0))
+    if invalid.any():
+        participant = invalid.index[invalid][0]
+        raise SchemaError(
+            "Invalid saved study-result integer: "
+            f"participant={participant!r}, column={column!r}, "
+            f"value={values.loc[participant]!r}."
+        )
+    return pd.Series(
+        pd.array(numeric, dtype="Int64"),
+        index=values.index,
+        name=values.name,
+    )
+
+
+def _parse_saved_booleans(
+    values: pd.Series, *, column: tuple[str, str, str]
+) -> pd.Series:
+    cleaned = values.astype("string").str.strip().str.casefold()
+    parsed = cleaned.map({"true": True, "false": False, "": pd.NA})
+    invalid = parsed.isna() & cleaned.ne("")
+    if invalid.any():
+        participant = invalid.index[invalid][0]
+        raise SchemaError(
+            "Invalid saved study-result boolean: "
+            f"participant={participant!r}, column={column!r}, "
+            f"value={values.loc[participant]!r}. Expected True or False."
+        )
+    return pd.Series(
+        pd.array(parsed, dtype="boolean"),
+        index=values.index,
+        name=values.name,
+    )
 
 
 def _normalize_participant(

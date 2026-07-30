@@ -11,7 +11,9 @@ from pathlib import Path
 import carwatch as cw
 
 
-DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = Path("data")
+if not DATA_DIR.exists():
+    DATA_DIR = Path("examples") / "data"
 
 # Load the semicolon-delimited raw app log. Timestamps are converted from Unix
 # milliseconds into timezone-aware pandas timestamps, while JSON payloads are
@@ -22,23 +24,6 @@ logs = cw.io.load_raw_logs(
 )
 print("Raw log events")
 print(logs[["action", "source_file"]])
-
-# Extract the sampling and awakening events needed for subsequent analyses.
-log_samples = cw.logs.extract_sample_events_from_raw_logs(logs)
-log_awakening = cw.logs.extract_awakening_events_from_raw_logs(logs)
-print("\nExtracted sample scans")
-print(
-    log_samples[
-        [
-            "sampling_time",
-            "scheduled_sample",
-            "recorded_sample",
-            "sample_mismatch",
-        ]
-    ]
-)
-print("\nExtracted awakening")
-print(log_awakening)
 
 # Convert raw logs directly into the same canonical wide representation as a
 # Study Manager export.
@@ -56,11 +41,10 @@ print("\nWide Study Manager results")
 print(study_results)
 
 # Extract focused tables only when day- or sample-level analysis is needed.
-study_awakening = cw.logs.extract_awakening_events_from_summary(study_results)
 study_days = cw.logs.extract_day_summary_from_summary(study_results)
 study_samples = cw.logs.extract_sample_events_from_summary(study_results)
 print("\nStudy Manager awakening information")
-print(study_awakening)
+print(study_days[["date", "awakening_time", "awakening_type"]])
 print("\nStudy Manager sample information")
 print(study_samples)
 
@@ -87,7 +71,6 @@ print(
             "sampling_event_recorded",
             "lab_value_available",
             "mismatch_corrected",
-            "sampling_time_imputed",
         ]
     ]
 )

@@ -1,7 +1,7 @@
 .. carwatch documentation master file
 
 carwatch Docu Overview
-==================
+======================
 
 .. toctree::
    :maxdepth: 1

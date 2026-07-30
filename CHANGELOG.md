@@ -7,3 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.0] - 
 
 ### Added
+
+- Registration-aware raw-log conversion based on ordered `study_metadata`
+  configurations, with optional protocol manifests and explicit provenance.
+- Optional tabular raw-log issue reports with stable issue IDs, proposed
+  resolutions, prioritized participant/code indexing, executable default
+  decisions, and CSV round-tripping.
+- Safe reassignment proposals for scans logged against a duplicate scheduled
+  sample that identify an otherwise missing registered sample.
+- Schedule-based sampling-time patching as the proposed resolution for expected
+  samples without a barcode scan.
+- Wide-format manual diary loading with one participant/day per row and
+  position-based `sampling_time_1`, `sampling_time_2`, ... columns.
+- Diary-based awakening- and sampling-time patches, with explicit
+  `YYYY-MM-DD HH:MM` awakening decisions retained as a manual override.
+- Concise `use_manual_diary_*` report actions and an explicit
+  `change`/`use_default` sampling decision for registered schedule fallbacks.
+- Automatic and manually parameterized expected-sample overrides for scans whose
+  logged expected ID is absent from the active registration.
+- Configurable earliest/latest collection-date selection and position-based
+  reassignment of complete collection dates to canonical study days.
+- Manual canonical-registration overrides for possible re-registrations, with
+  numeric or `study_name` targets and opaque sample identifiers remapped by
+  their registered positions.
+- Study names retained in registration schedules, protocol reports, and
+  extracted day/sample views.
+- Positional saliva merging by participant, canonical day, and metadata-defined
+  sample position.
+- Saliva merging with required index levels in any order and additional
+  laboratory index levels retained as merged metadata columns.
+- Recursive participant-folder raw-log loading with deterministic combined
+  CSV/ZIP selection and an optional source audit.
+- Researcher-oriented raw-log API documentation covering the two-pass issue
+  workflow, proposed actions, user decisions, diaries, and registration audits.
+- Canonical study-result CSV loading that reconstructs the participant index,
+  three-level columns, timezone-aware timestamps, and nullable value types,
+  with an optional analysis-focused representation for saliva merging.
+
+### Changed
+
+- Saliva feature batches prepare and validate each sampling curve once instead
+  of repeating the same pivot for every metric.
+- Non-monotonic event order inside a source file is warning-only because
+  registration-aware conversion sorts events by their recorded timestamps.
+- Conversion issues use one shared report/warn/raise handler and edited issue
+  reports are normalized once per conversion.
+- Raw-event extractors, the awakening-only summary extractor, and generic
+  saliva reshaping/descriptive-statistics helpers now emit deprecation
+  warnings in favor of canonical summary views and focused analysis packages.
+
+### Removed
+
+- Metadata-free raw-log conversion and its file-based day assignment,
+  sample-name advancement, and hard-coded legacy sample mapping.
+- Sampling-time imputation from `merge_saliva()`. Missing times must be
+  resolved during raw-log conversion through registration metadata, a manual
+  diary, or the converter's explicit fallback schedule.

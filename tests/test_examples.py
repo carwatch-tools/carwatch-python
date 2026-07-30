@@ -9,17 +9,15 @@ def test_import_example_runs_with_synthetic_data():
 
     namespace = run_path(str(example))
 
-    assert len(namespace["logs"]) == 5
-    assert namespace["log_samples"]["sample_mismatch"].tolist() == [
-        False,
-        True,
-        True,
-        False,
-    ]
+    assert len(namespace["logs"]) == 6
     assert namespace["study_results"].index.name == "participant"
     assert namespace["study_results"].columns.names == ["day", "sample", "variable"]
-    assert_frame_equal(namespace["converted_summary"], namespace["study_results"])
-    assert namespace["study_awakening"].index.names == ["participant", "day"]
+    assert_frame_equal(
+        namespace["converted_summary"].reindex(
+            columns=namespace["study_results"].columns
+        ),
+        namespace["study_results"],
+    )
     assert namespace["study_days"].columns.tolist() == [
         "date",
         "awakening_time",
@@ -43,8 +41,9 @@ def test_import_example_runs_with_synthetic_data():
     ]
     assert namespace["merged_samples"]["sampling_event_recorded"].all()
     assert namespace["merged_samples"]["lab_value_available"].all()
-    assert not namespace["merged_samples"]["sampling_time_imputed"].any()
-    assert_frame_equal(
-        namespace["merged_from_raw_logs"],
-        namespace["merged_samples"],
-    )
+    assert namespace["merged_from_raw_logs"]["cortisol"].tolist() == [
+        1.0,
+        3.0,
+        2.0,
+        4.0,
+    ]

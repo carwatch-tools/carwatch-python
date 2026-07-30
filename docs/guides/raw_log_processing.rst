@@ -1,0 +1,135 @@
+Registration-aware raw-log processing
+=====================================
+
+CARWatch raw-log conversion uses a two-pass workflow. The first pass reconstructs
+the protocol and reports anomalies. Researchers edit the proposed decisions
+outside Python. The second pass applies those decisions to the original logs.
+Conversion requires usable ``study_metadata`` registration events. Historical
+metadata-free logs are loadable for inspection but are no longer converted by
+assigning one study day per file.
+
+Load participant folders
+------------------------
+
+Studies commonly store one folder per participant, with extracted combined CSV
+files, ZIP exports, or both. Map the study-specific folder names to the exact
+participant identifiers used in CARWatch filenames:
+
+.. code-block:: python
+
+    from pathlib import Path
+
+    import carwatch as cw
+
+    participant_folders = {
+        "vp01": Path("logs/01_WE31"),
+        "vp02": Path("logs/02_MU02"),
+    }
+    raw_logs, source_audit = cw.io.load_raw_logs_from_participant_folders(
+        participant_folders,
+        create_report=True,
+    )
+
+The loader searches recursively, prefers matching extracted combined CSV files,
+uses matching ZIP members as a fallback, and reports every selected or excluded
+source. It excludes generic daily files without a participant identifier and
+files naming a different participant.
+
+Create and edit the issue report
+--------------------------------
+
+Run the converter in warning mode to retain usable data and create the
+resolution queue:
+
+.. code-block:: python
+
+    initial_results, conversion_report = (
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    )
+    conversion_report["issues"].to_csv("conversion_issues.csv")
+
+The issue table is indexed by participant and issue code. Upstream protocol and
+day-assignment issues appear before sample-level consequences. The predefined
+``user_decision="accept"`` cells are recommendations only; the first pass does
+not execute them. Use ``resolution_status`` to distinguish ``unresolved``
+recommendations from ``resolved`` decisions that were explicitly submitted.
+``superseded`` means that a broader submitted decision, such as dropping the
+day or participant, already covers that issue.
+
+Edit ``user_decision`` and, where required, ``user_decision_value`` in the CSV.
+Clear a decision to leave the issue unresolved. The complete proposed-action
+and decision reference is part of the
+:func:`carwatch.logs.convert_raw_logs_to_study_manager_summary` API
+documentation.
+
+Apply decisions
+---------------
+
+Load the edited report and optional wide-format diary, then reconvert the
+original logs:
+
+.. code-block:: python
+
+    decisions = cw.logs.load_conversion_issue_report("conversion_issues.csv")
+    manual_diary = cw.io.load_manual_diary("manual_diary.csv")
+
+    study_results, final_report = (
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            create_report=True,
+            issue_decisions=decisions,
+            manual_diary=manual_diary,
+        )
+    )
+
+Diary sampling columns refer to ordered ``sample_position`` values, never to
+letters or prefixes in physical sample IDs. Existing CARWatch timestamps are
+not overwritten.
+
+Create analysis tables
+----------------------
+
+The converter returns the canonical wide Study Manager representation. Derive
+one row per canonical day or expected sample only after the decisions have been
+applied:
+
+.. code-block:: python
+
+    study_days = cw.logs.extract_day_summary_from_summary(study_results)
+    study_samples = cw.logs.extract_sample_events_from_summary(study_results)
+
+Save and restore the canonical dataframe without flattening its participant
+index or ``day``/``sample``/``variable`` column levels:
+
+.. code-block:: python
+
+    study_results.to_csv("study_results.csv")
+    study_results = cw.io.load_study_results("study_results.csv")
+
+For analysis and cortisol merging without registration and log provenance:
+
+.. code-block:: python
+
+    study_results = cw.io.load_study_results(
+        "study_results.csv",
+        simple=True,
+    )
+
+The simplified representation retains the day-level collection and awakening
+fields plus ``sampling_time``, ``recorded_sample``, and ``sample_position``.
+These two sample identifiers are required for physical-ID swap correction and
+position-based laboratory matching, respectively.
+
+``load_study_results`` reads package-generated canonical results.
+``load_study_manager_export`` instead reads the original flat CSV export from
+the CARWatch Study Manager.
+
+Use :func:`carwatch.logs.extract_registration_schedule_from_raw_logs` only when
+detailed registration timestamps, source provenance, or manifest-defined
+missing registrations require a separate audit. The converter reconstructs the
+same schedule internally.

@@ -18,6 +18,9 @@ dependencies = [
 license = "MIT"
 readme = "README.md"
 
+[project.optional-dependencies]
+interactive = ["ipywidgets>=8,<9"]
+
 
 [build-system]
 requires = ["hatchling"]

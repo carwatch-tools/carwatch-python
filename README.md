@@ -192,6 +192,13 @@ fig, ax = cw.plotting.plot_sampling_timeline(
     day="D1",
 )
 
+# In Jupyter, inspect any participant-day interactively.
+# Requires: uv add "carwatch[interactive]"
+from IPython.display import display
+
+timeline_widget = cw.plotting.interactive_sampling_timeline(study_results)
+display(timeline_widget)
+
 compliance_summary = cw.compliance.summarize_compliance(study_results)
 fig, ax = cw.plotting.plot_compliance_overview(study_results)
 fig, ax = cw.plotting.plot_timing_deviation(study_results)

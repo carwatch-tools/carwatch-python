@@ -21,6 +21,7 @@ from matplotlib.lines import Line2D
 from carwatch.compliance import summarize_compliance
 
 __all__ = [
+    "interactive_sampling_timeline",
     "plot_compliance_overview",
     "plot_saliva_curve",
     "plot_sampling_timeline",
@@ -289,6 +290,130 @@ def plot_sampling_timeline(
     if created_axis:
         fig.subplots_adjust(bottom=0.23)
     return fig, ax
+
+
+def interactive_sampling_timeline(
+    data: pd.DataFrame,
+    *,
+    show_expected: bool = True,
+    **kwargs: Any,
+) -> Any:
+    """Display an interactive participant-day sampling timeline in Jupyter.
+
+    The widget exposes participant and canonical-day dropdowns. Day choices
+    update to the days available for the selected participant. Each selection
+    redraws :func:`plot_sampling_timeline` in the widget output area.
+
+    Parameters
+    ----------
+    data
+        Canonical Study Results or the long sample table accepted by
+        :func:`plot_sampling_timeline`.
+    show_expected
+        Whether to show protocol and app-updated target times.
+    **kwargs
+        Styling options forwarded to :func:`plot_sampling_timeline`, including
+        ``figsize``, ``title``, ``xlabel``, ``ylabel``, ``xlim``, and ``ylim``.
+        ``ax`` is not supported because the widget owns the display axis.
+
+    Returns
+    -------
+    ipywidgets.VBox
+        The widget containing the selectors and timeline output.
+
+    Raises
+    ------
+    ImportError
+        If the optional interactive dependency is unavailable. Install it with
+        ``pip install \"carwatch[interactive]\"`` or
+        ``uv add \"carwatch[interactive]\"``.
+    ValueError
+        If no participant-day combinations are available in ``data``.
+
+    Notes
+    -----
+    This function is for IPython/Jupyter environments. Display the returned
+    widget with :func:`IPython.display.display`, or leave the function call as
+    the final expression in a notebook cell.
+
+    """
+    if "ax" in kwargs:
+        raise TypeError(
+            "'ax' is not supported by 'interactive_sampling_timeline'; "
+            "the widget owns the timeline axis."
+        )
+    if not isinstance(show_expected, bool):
+        raise TypeError("'show_expected' must be a boolean.")
+    widgets, clear_output, display = _interactive_widget_dependencies()
+    frame = _plot_frame(
+        data,
+        required=[
+            "participant",
+            "day",
+            "scheduled_sample",
+            "sample_position",
+            "sampling_time",
+        ],
+    )
+    pairs = frame.loc[:, ["participant", "day"]].dropna().drop_duplicates()
+    if pairs.empty:
+        raise ValueError(
+            "Interactive sampling timelines require at least one participant-day "
+            "combination."
+        )
+    participants = sorted(pairs["participant"].tolist(), key=_natural_sort_key)
+    participant_options = _widget_options(participants)
+    participant_dropdown = widgets.Dropdown(
+        options=participant_options,
+        value=participant_options[0][1],
+        description="Participant:",
+    )
+    day_dropdown = widgets.Dropdown(description="Day:")
+    output = widgets.Output()
+    current_figure: Figure | None = None
+    updating_days = False
+
+    def _days_for(participant: object) -> list[object]:
+        values = pairs.loc[pairs["participant"].eq(participant), "day"].tolist()
+        return sorted(values, key=_natural_sort_key)
+
+    def _redraw() -> None:
+        nonlocal current_figure
+        with output:
+            clear_output(wait=True)
+            if current_figure is not None:
+                plt.close(current_figure)
+            # IPyMPL automatically displays newly created figures while
+            # Matplotlib is interactive. The widget owns this output area, so
+            # suppress that implicit display and add its canvas exactly once.
+            with plt.ioff():
+                current_figure, _ = plot_sampling_timeline(
+                    data,
+                    participant_dropdown.value,
+                    day_dropdown.value,
+                    show_expected=show_expected,
+                    **kwargs,
+                )
+            _display_interactive_figure(current_figure, widgets, display)
+
+    def _update_days(*_: Any) -> None:
+        nonlocal updating_days
+        updating_days = True
+        options = _widget_options(_days_for(participant_dropdown.value))
+        day_dropdown.options = options
+        day_dropdown.value = options[0][1]
+        updating_days = False
+        _redraw()
+
+    def _on_day_change(*_: Any) -> None:
+        if not updating_days:
+            _redraw()
+
+    participant_dropdown.observe(_update_days, names="value")
+    day_dropdown.observe(_on_day_change, names="value")
+    _update_days()
+    widget = widgets.VBox([widgets.HBox([participant_dropdown, day_dropdown]), output])
+    return widget
 
 
 def plot_compliance_overview(
@@ -1152,3 +1277,31 @@ def _natural_sort_key(value: object) -> list[tuple[int, object]]:
         (1, int(part)) if part.isdigit() else (0, part.casefold())
         for part in re.split(r"(\d+)", str(value))
     ]
+
+
+def _widget_options(values: Sequence[object]) -> list[tuple[str, object]]:
+    """Create uniquely labelled dropdown options while preserving their values."""
+    return [(str(value), value) for value in dict.fromkeys(values)]
+
+
+def _interactive_widget_dependencies() -> tuple[Any, Any, Any]:
+    """Lazily import the optional IPython widget dependencies."""
+    try:
+        import ipywidgets as widgets
+        from IPython.display import clear_output, display
+    except ImportError as exc:
+        raise ImportError(
+            "Interactive CARWatch plots require the optional 'interactive' extra. "
+            "Install it with `pip install \"carwatch[interactive]\"` or "
+            '`uv add "carwatch[interactive]"`. '
+        ) from exc
+    return widgets, clear_output, display
+
+
+def _display_interactive_figure(figure: Figure, widgets: Any, display: Any) -> None:
+    """Display an IPyMPL canvas directly and retain a static-backend fallback."""
+    canvas = figure.canvas
+    if isinstance(canvas, widgets.Widget):
+        display(canvas)
+    else:
+        display(figure)

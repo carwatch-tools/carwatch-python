@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -177,6 +179,90 @@ def test_plotting_kwargs_customize_or_reuse_the_axis():
     assert returned_axis.get_ylabel() == "Custom deviation"
     assert returned_axis.get_ylim() == pytest.approx((-5, 5))
     plt.close(fig)
+
+
+def test_interactive_sampling_timeline_updates_participant_and_day(monkeypatch):
+    widgets = pytest.importorskip("ipywidgets")
+    displayed: list[object] = []
+    calls: list[tuple[object, object, dict[str, object]]] = []
+    figures = []
+    frame = _samples().reset_index()
+    second_day = frame.loc[frame["participant"].eq("vp01")].copy()
+    second_day["day"] = "D2"
+    data = pd.concat([frame, second_day], ignore_index=True).set_index(
+        ["participant", "day", "scheduled_sample"]
+    )
+
+    def _dependencies():
+        return widgets, lambda **_: None, displayed.append
+
+    def _timeline(_data, participant, day, **kwargs):
+        calls.append((participant, day, kwargs))
+        figure, axis = plt.subplots()
+        figures.append(figure)
+        return figure, axis
+
+    monkeypatch.setattr(cw.plotting, "_interactive_widget_dependencies", _dependencies)
+    monkeypatch.setattr(cw.plotting, "plot_sampling_timeline", _timeline)
+
+    widget = cw.plotting.interactive_sampling_timeline(
+        data,
+        show_expected=False,
+        title="Interactive timeline",
+    )
+
+    assert isinstance(widget, widgets.VBox)
+    selectors, output = widget.children
+    assert isinstance(output, widgets.Output)
+    participant_selector, day_selector = selectors.children
+    assert participant_selector.options == (("vp01", "vp01"), ("vp02", "vp02"))
+    assert day_selector.options == (("D1", "D1"), ("D2", "D2"))
+    assert calls[-1] == (
+        "vp01",
+        "D1",
+        {"show_expected": False, "title": "Interactive timeline"},
+    )
+
+    participant_selector.value = "vp02"
+
+    assert day_selector.options == (("D1", "D1"),)
+    assert calls[-1][0:2] == ("vp02", "D1")
+    assert widget not in displayed
+    for figure in figures:
+        plt.close(figure)
+
+
+def test_interactive_sampling_timeline_rejects_external_axes():
+    with pytest.raises(TypeError, match="widget owns the timeline axis"):
+        cw.plotting.interactive_sampling_timeline(_samples(), ax=plt.subplots()[1])
+
+
+def test_interactive_sampling_timeline_reports_missing_optional_dependency(monkeypatch):
+    def _missing_dependencies():
+        raise ImportError("Install it with `pip install \"carwatch[interactive]\"`")
+
+    monkeypatch.setattr(
+        cw.plotting,
+        "_interactive_widget_dependencies",
+        _missing_dependencies,
+    )
+
+    with pytest.raises(ImportError, match=r"carwatch\[interactive\]"):
+        cw.plotting.interactive_sampling_timeline(_samples())
+
+
+def test_interactive_timeline_prefers_the_ipympl_canvas():
+    widgets = pytest.importorskip("ipywidgets")
+    canvas = widgets.Label("canvas")
+    displayed: list[object] = []
+
+    cw.plotting._display_interactive_figure(
+        SimpleNamespace(canvas=canvas),
+        widgets,
+        displayed.append,
+    )
+
+    assert displayed == [canvas]
 
 
 def test_sampling_timeline_shows_app_updated_relative_targets():

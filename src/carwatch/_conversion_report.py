@@ -128,7 +128,6 @@ def handle_conversion_issue(
 class ConversionReport:
     """Collect deterministic conversion issues and match user decisions."""
 
-    conversion_mode: str
     input_event_count: int
     input_participant_count: int
     input_source_file_count: int
@@ -148,7 +147,6 @@ class ConversionReport:
         cls,
         frame: pd.DataFrame,
         *,
-        conversion_mode: str,
         issue_decisions: pd.DataFrame | None = None,
     ) -> ConversionReport:
         """Initialize input counts and optional decisions."""
@@ -171,7 +169,6 @@ class ConversionReport:
             collection_date_changes,
         ) = _decision_state(issue_decisions)
         return cls(
-            conversion_mode=conversion_mode,
             input_event_count=len(frame),
             input_participant_count=int(participant_count),
             input_source_file_count=int(source_count),
@@ -316,7 +313,6 @@ class ConversionReport:
         """Return the public report dictionary."""
         self.validate_decisions_encountered()
         return {
-            "conversion_mode": self.conversion_mode,
             "summary": {
                 "input_event_count": int(self.input_event_count),
                 "input_participant_count": int(self.input_participant_count),

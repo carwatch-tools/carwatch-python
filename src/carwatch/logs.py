@@ -277,7 +277,6 @@ def convert_raw_logs_to_study_manager_summary(
 
     The returned dictionary contains:
 
-    - ``conversion_mode``: ``"registration_metadata"``;
     - ``summary``: input/output counts, canonical day count, expected sampling
       positions, recorded sample events, and issue count;
     - ``protocol``: ordered registrations with ``study_name``, canonical days,
@@ -402,7 +401,6 @@ def convert_raw_logs_to_study_manager_summary(
         report = (
             ConversionReport.from_raw_logs(
                 raw_logs,
-                conversion_mode="registration_metadata",
                 issue_decisions=issue_decisions,
             )
             if collect_issues

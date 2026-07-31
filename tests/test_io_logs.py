@@ -71,7 +71,6 @@ def _issue_mask(issues, code):
 
 def test_issue_report_uses_resolution_priority_and_prefilled_decisions():
     report = ConversionReport(
-        conversion_mode="registration_metadata",
         input_event_count=0,
         input_participant_count=0,
         input_source_file_count=0,
@@ -300,7 +299,6 @@ def test_sampling_compliance_checker_validates_configuration():
 def test_issue_id_does_not_depend_on_proposed_action_text():
     reports = [
         ConversionReport(
-            conversion_mode="registration_metadata",
             input_event_count=0,
             input_participant_count=0,
             input_source_file_count=0,
@@ -340,7 +338,6 @@ def test_issue_id_does_not_depend_on_proposed_action_text():
 
 def test_conversion_report_messages_are_single_line():
     report = ConversionReport(
-        conversion_mode="registration_metadata",
         input_event_count=0,
         input_participant_count=0,
         input_source_file_count=0,
@@ -357,7 +354,6 @@ def test_conversion_report_messages_are_single_line():
 
 def test_issue_report_distinguishes_resolved_and_superseded_decisions():
     initial = ConversionReport(
-        conversion_mode="registration_metadata",
         input_event_count=0,
         input_participant_count=0,
         input_source_file_count=0,
@@ -378,7 +374,6 @@ def test_issue_report_distinguishes_resolved_and_superseded_decisions():
 
     repeated = ConversionReport.from_raw_logs(
         pd.DataFrame(columns=["participant", "source_file"]),
-        conversion_mode="registration_metadata",
         issue_decisions=decisions,
     )
     for sample_id in ["first", "second"]:
@@ -1678,7 +1673,6 @@ def test_conversion_report_is_optional_tabular_and_deterministic(tmp_path):
     }
     assert_frame_equal(report["issues"], repeated_report["issues"])
     assert_frame_equal(report["issues"], reversed_report["issues"])
-    assert report["conversion_mode"] == "registration_metadata"
     assert report["summary"] == {
         "input_event_count": 3,
         "input_participant_count": 1,

@@ -36,6 +36,12 @@ source. The source audit contains the raw-event count for each selected source,
 so it can be aggregated into an import overview. It excludes generic daily
 files without a participant identifier and files naming a different participant.
 
+Display the compact import overview with:
+
+.. code-block:: python
+
+    cw.io.summarize_source_audit(source_audit)
+
 Create and edit the issue report
 --------------------------------
 

@@ -12,6 +12,8 @@ import pandas as pd
 __all__ = [
     "SamplingComplianceChecker",
     "drop_non_compliant_samples",
+    "find_non_compliant_samples",
+    "find_sampling_anomalies",
     "summarize_compliance",
 ]
 
@@ -327,6 +329,106 @@ def drop_non_compliant_samples(
     return data.loc[~remove].copy()
 
 
+def find_sampling_anomalies(data: pd.DataFrame) -> pd.DataFrame:
+    """Return scans whose sample or expected protocol day does not match.
+
+    This is an inspection helper for the long sample table returned by
+    :func:`carwatch.logs.extract_sample_events_from_summary`. It identifies
+    scheduled/recorded tube mismatches and inconsistencies between
+    ``day_expected`` and ``day_scanned``. It does not change sample assignments
+    or timing data.
+
+    Parameters
+    ----------
+    data
+        Long CARWatch sample dataframe containing ``sample_mismatch``,
+        ``day_expected``, and ``day_scanned``. These fields are retained in the
+        full study-results representation; load it with ``simple=False`` when
+        they are needed for this audit.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A copy containing only anomalous sample rows. The additional boolean
+        ``day_mismatch`` column marks rows where both reported day values are
+        present but differ. Existing ``sample_mismatch`` marks tube mismatches.
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not a dataframe.
+    ValueError
+        If a wide summary is supplied, required fields are missing, or
+        ``sample_mismatch`` is not boolean.
+
+    Examples
+    --------
+    >>> samples = cw.logs.extract_sample_events_from_summary(study_results)
+    >>> anomalies = cw.compliance.find_sampling_anomalies(samples)
+
+    """
+    _validate_long_sample_dataframe(data, "find_sampling_anomalies")
+    required = {"sample_mismatch", "day_expected", "day_scanned"}
+    missing = sorted(required.difference(data.columns))
+    if missing:
+        raise ValueError(
+            "Sample dataframe is missing fields required to identify sampling "
+            f"anomalies: {missing}. Load full study results with simple=False."
+        )
+
+    sample_mismatch = _as_boolean_flags(data["sample_mismatch"], "sample_mismatch")
+    expected_day = data["day_expected"].astype("string")
+    scanned_day = data["day_scanned"].astype("string")
+    day_mismatch = (
+        expected_day.notna()
+        & scanned_day.notna()
+        & expected_day.ne(scanned_day).fillna(False)
+    ).astype("boolean")
+    anomalous = sample_mismatch.fillna(False) | day_mismatch.fillna(False)
+    result = data.loc[anomalous].copy()
+    result["day_mismatch"] = day_mismatch.loc[anomalous].to_numpy()
+    return result
+
+
+def find_non_compliant_samples(data: pd.DataFrame) -> pd.DataFrame:
+    """Return samples explicitly assessed as non-compliant.
+
+    This inspection helper complements :func:`drop_non_compliant_samples`.
+    It retains the full long sample table schema and does not remove any data.
+    Samples without a completed compliance assessment are not included; use
+    :func:`summarize_compliance` to count them separately.
+
+    Parameters
+    ----------
+    data
+        Long CARWatch sample dataframe containing ``sample_compliant``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A copy containing only rows with ``sample_compliant=False``.
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not a dataframe.
+    ValueError
+        If a wide summary is supplied, ``sample_compliant`` is missing, or its
+        values are not boolean.
+
+    Examples
+    --------
+    >>> samples = cw.logs.extract_sample_events_from_summary(study_results)
+    >>> non_compliant = cw.compliance.find_non_compliant_samples(samples)
+
+    """
+    _validate_long_sample_dataframe(data, "find_non_compliant_samples")
+    if "sample_compliant" not in data:
+        raise ValueError("Sample dataframe requires a 'sample_compliant' column.")
+    compliant = _as_boolean_flags(data["sample_compliant"], "sample_compliant")
+    return data.loc[compliant.eq(False).fillna(False)].copy()
+
+
 def summarize_compliance(
     data: pd.DataFrame,
     *,
@@ -466,6 +568,19 @@ def _get_field_values(data: pd.DataFrame, field: str) -> pd.Series:
         f"named index levels; {field!r} is missing. Set "
         "'drop_entire_day=False' to remove individual sample rows."
     )
+
+
+def _validate_long_sample_dataframe(data: pd.DataFrame, function_name: str) -> None:
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError("'data' must be a pandas DataFrame.")
+    if isinstance(data.columns, pd.MultiIndex):
+        raise ValueError(
+            f"'{function_name}' expects a long sample dataframe. First use "
+            "'extract_sample_events_from_summary' or 'merge_saliva'."
+        )
+    if data.columns.duplicated().any():
+        duplicates = data.columns[data.columns.duplicated()].unique().tolist()
+        raise ValueError(f"Sample dataframe contains duplicate columns: {duplicates}.")
 
 
 def _as_boolean_flags(values: pd.Series, column: str) -> pd.Series:

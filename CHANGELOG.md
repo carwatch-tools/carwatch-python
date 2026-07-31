@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Canonical study-result CSV loading that reconstructs the participant index,
   three-level columns, timezone-aware timestamps, and nullable value types,
   with an optional analysis-focused representation for saliva merging.
+- Configurable sample- and day-level compliance checks for awakening-relative,
+  consecutive, and fixed-clock sampling times, persisted in canonical study
+  results and exposed through the existing sample/day extractors.
 
 ### Changed
 
@@ -55,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Raw-event extractors, the awakening-only summary extractor, and generic
   saliva reshaping/descriptive-statistics helpers now emit deprecation
   warnings in favor of canonical summary views and focused analysis packages.
+- Mixed registration schedules now map relative samples first and subsequent
+  fixed-clock samples by their ordered positions.
 
 ### Removed
 

@@ -57,6 +57,10 @@ def _with_registration_metadata(content, sample_ids=("B1", "B2")):
     )
 
 
+def _epoch_ms(value):
+    return int(pd.Timestamp(value, tz="Europe/Berlin").timestamp() * 1000)
+
+
 def _issue_codes(issues):
     return issues.index.get_level_values("code")
 
@@ -119,6 +123,178 @@ def test_issue_report_uses_resolution_priority_and_prefilled_decisions():
         .all()
     )
     assert report.decision_frame()["user_decision"].eq("").all()
+
+
+def test_conversion_checks_relative_and_absolute_sampling_compliance(tmp_path):
+    metadata = _study_metadata(["morning-1", "morning-2", "noon", "afternoon"])
+    metadata["saliva_times"] = [0, 30]
+    metadata["saliva_absolute_times"] = ["12:00", "15:00"]
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            _epoch_ms("2025-05-15 05:50"),
+            "study_metadata",
+            metadata,
+        )
+        + _log_line(
+            _epoch_ms("2025-05-15 06:00"),
+            "spontaneous_awakening",
+            {"id": 0},
+        )
+        + "".join(
+            _log_line(
+                _epoch_ms(timestamp),
+                "barcode_scanned",
+                {
+                    "sample_expected": sample,
+                    "sample_scanned": sample,
+                    "barcode_value": barcode,
+                },
+            )
+            for sample, timestamp, barcode in [
+                ("morning-1", "2025-05-15 06:04", "001"),
+                ("morning-2", "2025-05-15 06:36", "002"),
+                ("noon", "2025-05-15 12:16", "003"),
+                ("afternoon", "2025-05-15 14:50", "004"),
+            ]
+        )
+    )
+
+    summary = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs(path)
+    )
+    samples = cw.logs.extract_sample_events_from_summary(summary)
+    days = cw.logs.extract_day_summary_from_summary(summary)
+
+    first = samples.loc[("01", "D1", "morning-1")]
+    second = samples.loc[("01", "D1", "morning-2")]
+    noon = samples.loc[("01", "D1", "noon")]
+    afternoon = samples.loc[("01", "D1", "afternoon")]
+    assert first["schedule_type"] == "relative"
+    assert first["actual_interval_min"] == pytest.approx(4)
+    assert first["time_deviation_min"] == pytest.approx(4)
+    assert first["sample_compliant"]
+    assert second["expected_interval_min"] == pytest.approx(30)
+    assert second["actual_interval_min"] == pytest.approx(32)
+    assert second["sample_compliant"]
+    assert noon["schedule_type"] == "absolute"
+    assert noon["scheduled_sampling_time"] == pd.Timestamp(
+        "2025-05-15 12:00", tz="Europe/Berlin"
+    )
+    assert noon["time_deviation_min"] == pytest.approx(16)
+    assert not noon["sample_compliant"]
+    assert afternoon["time_deviation_min"] == pytest.approx(-10)
+    assert afternoon["sample_compliant"]
+    assert not days.loc[("01", "D1"), "day_compliant"]
+    assert days.loc[("01", "D1"), "non_compliant_samples"] == "noon"
+
+    saved_path = tmp_path / "study_results.csv"
+    summary.to_csv(saved_path)
+    restored = cw.io.load_study_results(saved_path)
+    restored_samples = cw.logs.extract_sample_events_from_summary(restored)
+    restored_days = cw.logs.extract_day_summary_from_summary(restored)
+    assert not restored_samples.loc[("01", "D1", "noon"), "sample_compliant"]
+    assert restored_samples.loc[
+        ("01", "D1", "noon"), "time_deviation_min"
+    ] == pytest.approx(16)
+    assert not restored_days.loc[("01", "D1"), "day_compliant"]
+    simple = cw.io.load_study_results(saved_path, simple=True)
+    assert ("D1", "day", "day_compliant") in simple
+    assert ("D1", "noon", "sample_compliant") in simple
+    assert ("D1", "noon", "time_deviation_min") not in simple
+
+    permissive = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs(path),
+        compliance_checker=cw.SamplingComplianceChecker(absolute_time_tolerance_min=16),
+    )
+    assert cw.logs.extract_day_summary_from_summary(permissive).loc[
+        ("01", "D1"), "day_compliant"
+    ]
+
+    absolute_unchecked = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs(path),
+        compliance_checker=cw.SamplingComplianceChecker(check_absolute_times=False),
+    )
+    unchecked_samples = cw.logs.extract_sample_events_from_summary(absolute_unchecked)
+    assert not unchecked_samples.loc[("01", "D1", "noon"), "compliance_checked"]
+    assert unchecked_samples.loc[("01", "D1", "noon"), "sample_compliant"]
+    assert cw.logs.extract_day_summary_from_summary(absolute_unchecked).loc[
+        ("01", "D1"), "day_compliant"
+    ]
+
+    strict_intervals = cw.logs.convert_raw_logs_to_study_manager_summary(
+        cw.io.load_raw_logs(path),
+        compliance_checker=cw.SamplingComplianceChecker(
+            sampling_delay_tolerance_min=1,
+            absolute_time_tolerance_min=16,
+        ),
+    )
+    strict_samples = cw.logs.extract_sample_events_from_summary(strict_intervals)
+    assert not strict_samples.loc[("01", "D1", "morning-2"), "sample_compliant"]
+    assert (
+        strict_samples.loc[("01", "D1", "morning-2"), "compliance_reason"]
+        == "sampling_delay_outside_tolerance"
+    )
+
+
+def test_conversion_uses_external_schedule_for_compliance(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    metadata["saliva_times"] = []
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            _epoch_ms("2025-05-15 05:50"),
+            "study_metadata",
+            metadata,
+        )
+        + _log_line(
+            _epoch_ms("2025-05-15 06:00"),
+            "spontaneous_awakening",
+            {"id": 0},
+        )
+        + _log_line(
+            _epoch_ms("2025-05-15 06:03"),
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+        + _log_line(
+            _epoch_ms("2025-05-15 06:35"),
+            "barcode_scanned",
+            {"sample_expected": "second", "sample_scanned": "second"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+
+    with pytest.raises(ValueError, match="Failing recordings.*'01'.*'D1'"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(raw_logs)
+
+    unchecked = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        check_compliance=False,
+    )
+    assert pd.isna(
+        cw.logs.extract_day_summary_from_summary(unchecked).loc[
+            ("01", "D1"), "day_compliant"
+        ]
+    )
+
+    checked = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        sampling_schedule=[0, 30],
+    )
+    samples = cw.logs.extract_sample_events_from_summary(checked)
+    assert samples["sample_compliant"].all()
+    assert cw.logs.extract_day_summary_from_summary(checked).loc[
+        ("01", "D1"), "day_compliant"
+    ]
+
+
+def test_sampling_compliance_checker_validates_configuration():
+    assert cw.SamplingComplianceChecker().absolute_time_tolerance_min == 15
+    with pytest.raises(ValueError, match="finite, non-negative"):
+        cw.SamplingComplianceChecker(sampling_delay_tolerance_min=-1)
+    with pytest.raises(TypeError, match="check_absolute_times"):
+        cw.SamplingComplianceChecker(check_absolute_times=1)
 
 
 def test_issue_id_does_not_depend_on_proposed_action_text():
@@ -2637,6 +2813,7 @@ def test_sampling_time_use_default_uses_metadata_schedule_then_fallback(
             raw_logs,
             errors="warn",
             create_report=True,
+            sampling_schedule=fallback,
         )
     decisions = report["issues"].copy()
     decisions.loc[
@@ -2711,6 +2888,60 @@ def test_sampling_time_use_default_uses_registered_absolute_time(tmp_path):
 
     assert result.loc["01", ("D1", "second", "sampling_time")] == pd.Timestamp(
         "2025-05-15 07:05", tz="Europe/Berlin"
+    )
+
+
+def test_sampling_time_use_default_maps_absolute_times_after_relative_samples(
+    tmp_path,
+):
+    metadata = _study_metadata(["morning-1", "morning-2", "noon", "afternoon"])
+    metadata["saliva_times"] = [0, 30]
+    metadata["saliva_absolute_times"] = ["12:00", "15:00"]
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(
+            _epoch_ms("2025-05-15 05:50"),
+            "study_metadata",
+            metadata,
+        )
+        + _log_line(
+            _epoch_ms("2025-05-15 06:00"),
+            "spontaneous_awakening",
+            {"id": 0},
+        )
+        + "".join(
+            _log_line(
+                _epoch_ms(timestamp),
+                "barcode_scanned",
+                {"sample_expected": sample, "sample_scanned": sample},
+            )
+            for sample, timestamp in [
+                ("morning-1", "2025-05-15 06:00"),
+                ("morning-2", "2025-05-15 06:30"),
+                ("noon", "2025-05-15 12:00"),
+            ]
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    missing = _issue_mask(decisions, "missing_scheduled_sample_event")
+    decisions.loc[missing, "user_decision"] = "change"
+    decisions.loc[missing, "user_decision_value"] = "use_default"
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=decisions,
+    )
+
+    assert result.loc["01", ("D1", "afternoon", "sampling_time")] == pd.Timestamp(
+        "2025-05-15 15:00", tz="Europe/Berlin"
     )
 
 

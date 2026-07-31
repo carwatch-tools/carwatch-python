@@ -91,6 +91,44 @@ Diary sampling columns refer to ordered ``sample_position`` values, never to
 letters or prefixes in physical sample IDs. Existing CARWatch timestamps are
 not overwritten.
 
+Check sampling compliance
+-------------------------
+
+Compliance is evaluated during conversion, after issue decisions and diary
+patches have been applied. Relative samples are checked against awakening or
+the preceding relative sample. Samples registered with
+``saliva_absolute_times`` are checked against their fixed local clock time.
+
+The default rules allow five minutes for the first awakening-relative sample,
+five minutes for later relative intervals, and 15 minutes for fixed-time
+samples:
+
+.. code-block:: python
+
+    checker = cw.SamplingComplianceChecker(
+        awakening_delay_tolerance_min=5,
+        sampling_delay_tolerance_min=5,
+        absolute_time_tolerance_min=15,
+        check_absolute_times=True,
+    )
+
+    study_results = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        issue_decisions=decisions,
+        manual_diary=manual_diary,
+        compliance_checker=checker,
+    )
+
+``saliva_times`` describes intervals: its first value is measured from
+awakening and each later value from the preceding relative sample.
+``saliva_absolute_times`` follows the relative samples in registration order.
+The sample IDs themselves are never interpreted.
+
+When registration metadata contains no complete schedule, provide
+``sampling_schedule``. Numeric fallback values are cumulative minutes from
+awakening; clock values are absolute times. Set ``check_compliance=False`` only
+when compliance cannot or should not be assessed.
+
 Create analysis tables
 ----------------------
 
@@ -121,9 +159,11 @@ For analysis and cortisol merging without registration and log provenance:
     )
 
 The simplified representation retains the day-level collection and awakening
-fields plus ``sampling_time``, ``recorded_sample``, and ``sample_position``.
-These two sample identifiers are required for physical-ID swap correction and
-position-based laboratory matching, respectively.
+fields plus ``day_compliant``. Sample-level output includes ``sampling_time``,
+``recorded_sample``, ``sample_position``, and ``sample_compliant``. The two
+sample identifiers are required for physical-ID swap correction and
+position-based laboratory matching, respectively. Load the full representation
+to inspect resolved schedules, timing deviations, and compliance reasons.
 
 ``load_study_results`` reads package-generated canonical results.
 ``load_study_manager_export`` instead reads the original flat CSV export from

@@ -132,6 +132,11 @@ wide diary before the second conversion:
 ```python
 decisions = cw.logs.load_conversion_issue_report("conversion_issues.csv")
 manual_diary = cw.io.load_manual_diary("manual_diary.csv")
+checker = cw.SamplingComplianceChecker(
+    awakening_delay_tolerance_min=5,
+    sampling_delay_tolerance_min=5,
+    absolute_time_tolerance_min=15,
+)
 
 study_results, final_report = (
     cw.logs.convert_raw_logs_to_study_manager_summary(
@@ -140,13 +145,18 @@ study_results, final_report = (
         create_report=True,
         issue_decisions=decisions,
         manual_diary=manual_diary,
+        compliance_checker=checker,
     )
 )
 ```
 
 Omit `manual_diary` when no accepted decision uses it. With `errors="raise"`,
 the second pass stops if a submitted decision is invalid or an issue remains
-unresolved.
+unresolved. Sampling compliance is checked by default. Relative samples are
+checked against awakening or the preceding sample; fixed-time samples are
+checked against their registered clock time. Supply `sampling_schedule` when
+the registration contains no complete timing schedule, or set
+`check_compliance=False` to skip this assessment.
 
 ### 4. Inspect and save canonical study results
 
@@ -159,9 +169,11 @@ study_samples = cw.logs.extract_sample_events_from_summary(study_results)
 study_results.to_csv("study_results.csv")
 ```
 
-`study_days` contains dates, awakening information, and registration context.
+`study_days` contains dates, awakening information, registration context, and
+day-level compliance.
 `study_samples` contains actual sampling times, minutes since awakening,
-scheduled and recorded sample IDs, sample positions, and mismatch indicators.
+scheduled and recorded sample IDs, sample positions, timing deviations,
+sample-level compliance, and mismatch indicators.
 The full registration schedule can optionally be inspected with:
 
 ```python

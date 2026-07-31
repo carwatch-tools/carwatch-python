@@ -27,24 +27,68 @@ _DAY_VARIABLES = (
     "mismatch_summary",
 )
 _SAMPLE_VARIABLES = ("sampling_time", "barcode", "recorded_sample")
+_COMPLIANCE_DAY_VARIABLES = {
+    "day_compliant",
+    "expected_sample_count",
+    "recorded_sample_count",
+    "checked_sample_count",
+    "compliant_sample_count",
+    "non_compliant_samples",
+}
+_COMPLIANCE_SAMPLE_VARIABLES = {
+    "schedule_type",
+    "expected_interval_min",
+    "actual_interval_min",
+    "scheduled_sampling_time",
+    "time_deviation_min",
+    "compliance_checked",
+    "sample_compliant",
+    "compliance_reason",
+}
 _COLUMN_LEVELS = ["day", "sample", "variable"]
-_TIMESTAMP_VARIABLES = {"date", "awakening_time", "sampling_time"}
+_TIMESTAMP_VARIABLES = {
+    "date",
+    "awakening_time",
+    "sampling_time",
+    "scheduled_sampling_time",
+}
 _INTEGER_VARIABLES = {
     "registration",
     "registration_day",
     "sample_position",
     "day_expected",
     "day_scanned",
+    "expected_sample_count",
+    "recorded_sample_count",
+    "checked_sample_count",
+    "compliant_sample_count",
 }
-_BOOLEAN_VARIABLES = {"possible_reregistration"}
+_FLOAT_VARIABLES = {
+    "expected_interval_min",
+    "actual_interval_min",
+    "time_deviation_min",
+}
+_BOOLEAN_VARIABLES = {
+    "possible_reregistration",
+    "day_compliant",
+    "compliance_checked",
+    "sample_compliant",
+}
 _STRING_VARIABLES = {
     *_DAY_VARIABLES,
     *_SAMPLE_VARIABLES,
+    "non_compliant_samples",
+    "schedule_type",
+    "compliance_reason",
     "study_name",
     "registration_sources",
 }
 _SUPPORTED_RESULT_VARIABLES = (
-    _TIMESTAMP_VARIABLES | _INTEGER_VARIABLES | _BOOLEAN_VARIABLES | _STRING_VARIABLES
+    _TIMESTAMP_VARIABLES
+    | _INTEGER_VARIABLES
+    | _FLOAT_VARIABLES
+    | _BOOLEAN_VARIABLES
+    | _STRING_VARIABLES
 )
 _CANONICAL_DAY = re.compile(r"^D[1-9]\d*$")
 _SAVED_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}(?:$|[ T])")
@@ -53,11 +97,13 @@ _SIMPLE_DAY_VARIABLES = {
     "awakening_time",
     "awakening_type",
     "mismatch_summary",
+    "day_compliant",
 }
 _SIMPLE_SAMPLE_VARIABLES = {
     "sampling_time",
     "recorded_sample",
     "sample_position",
+    "sample_compliant",
 }
 
 
@@ -95,12 +141,13 @@ def load_study_results(
     simple
         Return only fields required for the usual downstream analysis and
         saliva-merging workflow. Day-level fields are ``date``,
-        ``awakening_time``, ``awakening_type``, and ``mismatch_summary``.
+        ``awakening_time``, ``awakening_type``, ``mismatch_summary``,
+        and ``day_compliant``.
         Sample-level fields are ``sampling_time``, ``recorded_sample``, and
-        ``sample_position``. The scheduled sample remains available from the
-        ``sample`` column level. ``recorded_sample`` supports physical-ID
-        matching and swap correction; ``sample_position`` supports positional
-        laboratory matching.
+        ``sample_position`` together with ``sample_compliant``. The scheduled
+        sample remains available from the ``sample`` column level.
+        ``recorded_sample`` supports physical-ID matching and swap correction;
+        ``sample_position`` supports positional laboratory matching.
 
     Returns
     -------
@@ -186,6 +233,8 @@ def load_study_results(
             )
         elif variable in _INTEGER_VARIABLES:
             data[column] = _parse_saved_integers(data[column], column=column)
+        elif variable in _FLOAT_VARIABLES:
+            data[column] = _parse_saved_floats(data[column], column=column)
         elif variable in _BOOLEAN_VARIABLES:
             data[column] = _parse_saved_booleans(data[column], column=column)
         else:
@@ -318,6 +367,7 @@ def _validate_saved_study_results(data: pd.DataFrame) -> None:
         day_level = str(sample) == _DAY_SAMPLE
         sample_variable = str(variable) in {
             *_SAMPLE_VARIABLES,
+            *_COMPLIANCE_SAMPLE_VARIABLES,
             "sample_position",
             "day_expected",
             "day_scanned",
@@ -406,6 +456,26 @@ def _parse_saved_integers(
         )
     return pd.Series(
         pd.array(numeric, dtype="Int64"),
+        index=values.index,
+        name=values.name,
+    )
+
+
+def _parse_saved_floats(
+    values: pd.Series, *, column: tuple[str, str, str]
+) -> pd.Series:
+    cleaned = values.replace("", pd.NA)
+    numeric = pd.to_numeric(cleaned, errors="coerce")
+    invalid = cleaned.notna() & numeric.isna()
+    if invalid.any():
+        participant = invalid.index[invalid][0]
+        raise SchemaError(
+            "Invalid saved study-result number: "
+            f"participant={participant!r}, column={column!r}, "
+            f"value={values.loc[participant]!r}."
+        )
+    return pd.Series(
+        pd.array(numeric, dtype="Float64"),
         index=values.index,
         name=values.name,
     )

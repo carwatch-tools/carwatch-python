@@ -65,3 +65,11 @@ def test_converter_docstring_lists_user_decisions_and_change_values():
 
 def test_participant_folder_loader_is_public():
     assert callable(cw.io.load_raw_logs_from_participant_folders)
+
+
+def test_sampling_compliance_checker_is_public_and_documented():
+    assert cw.logs.SamplingComplianceChecker is cw.SamplingComplianceChecker
+    documentation = cw.logs.convert_raw_logs_to_study_manager_summary.__doc__ or ""
+    assert "check_compliance" in documentation
+    assert "compliance_checker" in documentation
+    assert "15-minute" in documentation

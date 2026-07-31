@@ -7,6 +7,7 @@ Raw-log processing
     :toctree: generated
 
     convert_raw_logs_to_study_manager_summary
+    SamplingComplianceChecker
     load_conversion_issue_report
     extract_registration_schedule_from_raw_logs
     extract_sample_events_from_summary

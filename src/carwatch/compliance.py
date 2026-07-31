@@ -8,7 +8,7 @@ from numbers import Real
 
 import pandas as pd
 
-__all__ = ["SamplingComplianceChecker"]
+__all__ = ["SamplingComplianceChecker", "drop_non_compliant_samples"]
 
 
 @dataclass(frozen=True)
@@ -206,6 +206,156 @@ class SamplingComplianceChecker:
             result["compliance_reason"], dtype="string"
         )
         return result
+
+
+def drop_non_compliant_samples(
+    data: pd.DataFrame,
+    *,
+    drop_entire_day: bool = True,
+    drop_unassessed: bool = False,
+) -> pd.DataFrame:
+    """Remove non-compliant samples or affected study days.
+
+    Use this convenience function with the output of
+    :func:`carwatch.logs.extract_sample_events_from_summary` or
+    :func:`carwatch.merge_saliva`. It performs the corresponding dataframe
+    filter while preserving the original index, columns, row order, and input
+    dataframe.
+
+    Parameters
+    ----------
+    data
+        Long dataframe containing a ``sample_compliant`` column. Each row must
+        represent one sampling position.
+    drop_entire_day
+        Remove every sample from the same participant and study day when at
+        least one sample is non-compliant. This is the default because a
+        non-compliant sample can invalidate features calculated from the full
+        daily response curve. Set to ``False`` to remove only the affected
+        sample rows. Participant and day may be index levels or columns.
+    drop_unassessed
+        Also remove samples whose compliance is missing or whose
+        ``compliance_checked`` value is false. By default, only samples
+        explicitly marked ``sample_compliant=False`` are removed. This retains
+        fixed-time samples when their check was intentionally disabled.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A copy containing the retained sample rows.
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not a dataframe or an option is not boolean.
+    ValueError
+        If ``sample_compliant`` is missing, duplicated, or contains values that
+        cannot be interpreted as boolean compliance flags. Day-level removal
+        additionally requires non-missing ``participant`` and ``day`` fields.
+
+    Examples
+    --------
+    Filter extracted CARWatch samples:
+
+    >>> samples = cw.logs.extract_sample_events_from_summary(study_results)
+    >>> samples = cw.drop_non_compliant_samples(samples)
+
+    Remove only individual non-compliant samples:
+
+    >>> samples = cw.drop_non_compliant_samples(
+    ...     samples,
+    ...     drop_entire_day=False,
+    ... )
+
+    Remove affected curves from merged laboratory data before feature
+    calculation:
+
+    >>> merged = cw.merge_saliva(study_results, cortisol, match_on="position")
+    >>> merged = cw.drop_non_compliant_samples(merged)
+
+    """
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError("'data' must be a pandas DataFrame.")
+    if not isinstance(drop_entire_day, bool):
+        raise TypeError("'drop_entire_day' must be a boolean.")
+    if not isinstance(drop_unassessed, bool):
+        raise TypeError("'drop_unassessed' must be a boolean.")
+    if isinstance(data.columns, pd.MultiIndex):
+        raise ValueError(
+            "'drop_non_compliant_samples' expects a long sample dataframe. "
+            "First use 'extract_sample_events_from_summary' or 'merge_saliva'."
+        )
+    if "sample_compliant" not in data:
+        raise ValueError(
+            "Sample dataframe requires a 'sample_compliant' column. Run raw-log "
+            "conversion with 'check_compliance=True' first."
+        )
+    if data.columns.duplicated().any():
+        duplicates = data.columns[data.columns.duplicated()].unique().tolist()
+        raise ValueError(f"Sample dataframe contains duplicate columns: {duplicates}.")
+    flags = _as_boolean_flags(data["sample_compliant"], "sample_compliant")
+    remove = flags.eq(False).fillna(drop_unassessed)
+    if drop_unassessed and "compliance_checked" in data:
+        checked = _as_boolean_flags(data["compliance_checked"], "compliance_checked")
+        remove |= checked.ne(True).fillna(True)
+    if drop_entire_day:
+        participant = _get_field_values(data, "participant")
+        day = _get_field_values(data, "day")
+        groups = pd.DataFrame(
+            {
+                "participant": participant,
+                "day": day,
+            }
+        )
+        if groups.isna().any(axis=None):
+            raise ValueError(
+                "Day-level removal requires non-missing 'participant' and 'day' values."
+            )
+        if remove.any():
+            group_index = pd.MultiIndex.from_frame(groups)
+            affected_groups = group_index[remove.to_numpy()]
+            remove = pd.Series(
+                group_index.isin(affected_groups),
+                index=data.index,
+                dtype=bool,
+            )
+    return data.loc[~remove].copy()
+
+
+def _get_field_values(data: pd.DataFrame, field: str) -> pd.Series:
+    in_columns = field in data.columns
+    in_index = field in data.index.names
+    if in_columns and in_index:
+        column_values = pd.Series(data[field].array)
+        index_values = pd.Series(data.index.get_level_values(field))
+        if not column_values.equals(index_values):
+            raise ValueError(
+                f"Ambiguous {field!r}: column and index level contain different values."
+            )
+        return column_values
+    if in_columns:
+        return pd.Series(data[field].array)
+    if in_index:
+        return pd.Series(data.index.get_level_values(field))
+    raise ValueError(
+        "Day-level removal requires 'participant' and 'day' as columns or "
+        f"named index levels; {field!r} is missing. Set "
+        "'drop_entire_day=False' to remove individual sample rows."
+    )
+
+
+def _as_boolean_flags(values: pd.Series, column: str) -> pd.Series:
+    try:
+        return values.astype("boolean")
+    except (TypeError, ValueError) as error:
+        invalid = values.loc[
+            ~values.map(lambda value: value is True or value is False or pd.isna(value))
+        ]
+        examples = invalid.astype(str).drop_duplicates().tolist()[:5]
+        raise ValueError(
+            f"{column!r} must contain only True, False, or missing values; "
+            f"found {examples!r}."
+        ) from error
 
 
 def _minutes_between(later, earlier) -> float:

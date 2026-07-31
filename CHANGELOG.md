@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configurable sample- and day-level compliance checks for awakening-relative,
   consecutive, and fixed-clock sampling times, persisted in canonical study
   results and exposed through the existing sample/day extractors.
+- A descriptive ``drop_non_compliant_samples`` helper for removing affected
+  participant-days by default, or individual failed samples when requested,
+  from extracted or saliva-merged long data.
 
 ### Changed
 

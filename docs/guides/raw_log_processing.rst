@@ -141,6 +141,20 @@ applied:
     study_days = cw.logs.extract_day_summary_from_summary(study_results)
     study_samples = cw.logs.extract_sample_events_from_summary(study_results)
 
+Remove study days containing a non-compliant sample without writing a pandas
+filter:
+
+.. code-block:: python
+
+    analysis_samples = cw.drop_non_compliant_samples(study_samples)
+
+The complete participant-day is removed by default because one invalid sample
+can invalidate a curve-level feature. Use ``drop_entire_day=False`` to remove
+only the failed sample rows. The default retains samples whose compliance was
+intentionally not checked; use ``drop_unassessed=True`` to remove unassessed
+days or samples as well. The same function can be applied to the long dataframe
+returned by ``cw.merge_saliva(...)`` before calculating cortisol features.
+
 Save and restore the canonical dataframe without flattening its participant
 index or ``day``/``sample``/``variable`` column levels:
 

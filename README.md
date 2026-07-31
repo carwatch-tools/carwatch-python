@@ -165,6 +165,7 @@ Create focused day-level and sample-level tables for quality control:
 ```python
 study_days = cw.logs.extract_day_summary_from_summary(study_results)
 study_samples = cw.logs.extract_sample_events_from_summary(study_results)
+analysis_samples = cw.drop_non_compliant_samples(study_samples)
 
 study_results.to_csv("study_results.csv")
 ```
@@ -174,6 +175,10 @@ day-level compliance.
 `study_samples` contains actual sampling times, minutes since awakening,
 scheduled and recorded sample IDs, sample positions, timing deviations,
 sample-level compliance, and mismatch indicators.
+`drop_non_compliant_samples()` removes the complete participant-day when any
+sample failed, which protects downstream curve-level features. Pass
+`drop_entire_day=False` to remove only the failed sample rows, or
+`drop_unassessed=True` to also remove days or samples without an assessment.
 The full registration schedule can optionally be inspected with:
 
 ```python

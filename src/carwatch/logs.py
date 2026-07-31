@@ -23,12 +23,16 @@ from carwatch._registrations import (
     build_registration_model,
     has_registration_metadata,
 )
-from carwatch.compliance import SamplingComplianceChecker
+from carwatch.compliance import (
+    SamplingComplianceChecker,
+    drop_non_compliant_samples,
+)
 from carwatch.exceptions import SchemaError
 from carwatch.io._manual_diary import normalize_manual_diary
 
 __all__ = [
     "SamplingComplianceChecker",
+    "drop_non_compliant_samples",
     "extract_awakening_events_from_raw_logs",
     "extract_awakening_events_from_summary",
     "extract_registration_schedule_from_raw_logs",

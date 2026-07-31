@@ -88,8 +88,9 @@ raw_logs, source_audit = cw.io.load_raw_logs_from_participant_folders(
 )
 ```
 
-`source_audit` lists every selected or excluded CSV or ZIP source and the
-reason for that choice. If the relevant files are already known, load them
+`source_audit` lists every selected or excluded CSV or ZIP source, the reason
+for that choice, and the raw-event count for each selected source. If the
+relevant files are already known, load them
 directly instead:
 
 ```python

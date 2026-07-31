@@ -32,8 +32,9 @@ participant identifiers used in CARWatch filenames:
 
 The loader searches recursively, prefers matching extracted combined CSV files,
 uses matching ZIP members as a fallback, and reports every selected or excluded
-source. It excludes generic daily files without a participant identifier and
-files naming a different participant.
+source. The source audit contains the raw-event count for each selected source,
+so it can be aggregated into an import overview. It excludes generic daily
+files without a participant identifier and files naming a different participant.
 
 Create and edit the issue report
 --------------------------------

@@ -47,6 +47,7 @@ def test_load_raw_logs_from_participant_folders_selects_verified_csvs(tmp_path):
         "logical_source_file",
         "status",
         "reason",
+        "raw_event_count",
     ]
     assert set(audit["reason"]) == {
         "selected_extracted_csv",
@@ -57,6 +58,11 @@ def test_load_raw_logs_from_participant_folders_selects_verified_csvs(tmp_path):
     }
     duplicate = audit.loc[audit["reason"].eq("duplicate_logical_source")].iloc[0]
     assert duplicate["source"].endswith("b/carwatch_study_vp01_20250515.csv")
+    selected = audit.loc[audit["status"].eq("selected")]
+    assert selected["raw_event_count"].tolist() == [1, 1]
+    assert audit.loc[audit["status"].eq("excluded"), "raw_event_count"].isna().all()
+    assert selected["raw_event_count"].sum() == len(result)
+    assert audit["raw_event_count"].dtype == "Int64"
 
 
 def test_load_raw_logs_from_participant_folders_uses_matching_zip_members(tmp_path):
@@ -114,6 +120,27 @@ def test_load_raw_logs_from_participant_folders_preserves_dataframe_return(tmp_p
     result = cw.io.load_raw_logs_from_participant_folders({"vp01": participant_folder})
 
     assert isinstance(result, pd.DataFrame)
+
+
+def test_load_raw_logs_from_participant_folders_audits_events_per_source(tmp_path):
+    participant_folder = tmp_path / "participant"
+    participant_folder.mkdir()
+    (participant_folder / "carwatch_study_vp01_20250515.csv").write_text(
+        LOG_A + LOG_B
+    )
+    (participant_folder / "carwatch_20250515.csv").write_text(LOG_A)
+
+    result, audit = cw.io.load_raw_logs_from_participant_folders(
+        {"vp01": participant_folder},
+        create_report=True,
+    )
+
+    selected = audit.loc[audit["status"].eq("selected")].iloc[0]
+    assert selected["raw_event_count"] == 2
+    assert audit.loc[audit["status"].eq("excluded"), "raw_event_count"].isna().all()
+    assert audit.loc[audit["status"].eq("selected"), "raw_event_count"].sum() == len(
+        result
+    )
 
 
 def test_load_raw_logs_from_participant_folders_requires_matching_export(tmp_path):

@@ -39,6 +39,7 @@ _SOURCE_AUDIT_COLUMNS = [
     "logical_source_file",
     "status",
     "reason",
+    "raw_event_count",
 ]
 
 
@@ -169,8 +170,10 @@ def load_raw_logs_from_participant_folders(
         Raw events in the same format as :func:`load_raw_logs`. With
         ``create_report=True``, the second element contains one row per selected
         or excluded source with ``participant``, ``participant_folder``,
-        ``source``, ``archive_member``, ``logical_source_file``, ``status``, and
-        ``reason``. Reasons distinguish selected extracted CSVs, ZIP fallbacks,
+        ``source``, ``archive_member``, ``logical_source_file``, ``status``,
+        ``reason``, and ``raw_event_count``. ``raw_event_count`` is the number
+        of raw events read from each selected source; it is missing for excluded
+        sources. Reasons distinguish selected extracted CSVs, ZIP fallbacks,
         duplicates, participant mismatches, unidentifiable daily files, and
         archives not needed because extracted CSVs were available.
 
@@ -216,12 +219,21 @@ def load_raw_logs_from_participant_folders(
             f"No matching combined CARWatch export found for participants: {missing}."
         )
 
-    frames = [
-        _load_selected_source(source, tz=tz, errors=errors) for source in selected
+    loaded_sources = [
+        (source, _load_selected_source(source, tz=tz, errors=errors))
+        for source in selected
     ]
+    frames = [frame for _, frame in loaded_sources]
     result = _finalize_raw_logs(frames)
     if not create_report:
         return result
+    event_counts = {
+        (source.participant, str(source.path), source.archive_member): len(frame)
+        for source, frame in loaded_sources
+    }
+    for row in audit_rows:
+        key = (row["participant"], row["source"], row["archive_member"])
+        row["raw_event_count"] = event_counts.get(key, pd.NA)
     audit = pd.DataFrame(audit_rows, columns=_SOURCE_AUDIT_COLUMNS)
     audit = audit.sort_values(
         ["participant", "status", "source", "archive_member"],
@@ -229,8 +241,9 @@ def load_raw_logs_from_participant_folders(
         kind="stable",
         na_position="last",
     ).reset_index(drop=True)
-    for column in _SOURCE_AUDIT_COLUMNS:
+    for column in _SOURCE_AUDIT_COLUMNS[:-1]:
         audit[column] = pd.array(audit[column], dtype="string")
+    audit["raw_event_count"] = pd.array(audit["raw_event_count"], dtype="Int64")
     return result, audit
 
 
@@ -455,6 +468,7 @@ def _source_audit_row(
         "logical_source_file": logical_source_file,
         "status": status,
         "reason": reason,
+        "raw_event_count": pd.NA,
     }
 
 

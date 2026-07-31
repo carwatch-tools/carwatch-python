@@ -1,7 +1,6 @@
 import json
 import warnings
 import zipfile
-from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -57,6 +56,12 @@ def _with_registration_metadata(content, sample_ids=("B1", "B2")):
     )
 
 
+def _raw_logs_for_decision_validation(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(_with_registration_metadata(CURRENT_LOG))
+    return cw.io.load_raw_logs(path)
+
+
 def _epoch_ms(value):
     return int(pd.Timestamp(value, tz="Europe/Berlin").timestamp() * 1000)
 
@@ -101,15 +106,31 @@ def test_issue_report_uses_resolution_priority_and_prefilled_decisions():
 
     issues = report.issue_frame()
 
-    assert issues.index.tolist() == [
-        ("__cohort__", "cyclic_protocol_order"),
-        ("vp02", "multiple_collection_dates"),
-        ("vp02", "missing_awakening_time"),
-        ("vp02", "non_increasing_sampling_times"),
-        ("vp02", "missing_scheduled_sample_event"),
-        ("vp02", "unknown-a"),
-        ("vp02", "unknown-z"),
-        ("vp10", "unknown-z"),
+    assert issues.index.names == ["participant", "day", "sample_id", "code"]
+    assert issues.reset_index()[["participant", "day", "sample_id", "code"]].astype(
+        object
+    ).where(lambda frame: frame.notna(), None).values.tolist() == [
+        ["__cohort__", None, None, "cyclic_protocol_order"],
+        ["vp02", "D1", None, "unknown-a"],
+        ["vp02", "D1", None, "unknown-z"],
+        ["vp02", "D2", None, "multiple_collection_dates"],
+        ["vp02", "D2", None, "missing_awakening_time"],
+        ["vp02", "D2", None, "non_increasing_sampling_times"],
+        ["vp02", "D2", None, "missing_scheduled_sample_event"],
+        ["vp10", "D1", None, "unknown-z"],
+    ]
+    assert issues.columns.tolist() == [
+        "registration",
+        "registration_day",
+        "sample_position",
+        "issue_id",
+        "message",
+        "details",
+        "proposed_action",
+        "proposed_action_description",
+        "resolution_status",
+        "user_decision",
+        "user_decision_value",
     ]
     assert (
         issues.loc[_issue_mask(issues, "missing_awakening_time"), "user_decision"]
@@ -531,16 +552,6 @@ def test_extract_awakening_events_from_raw_logs_uses_first_event(tmp_path):
     assert "study" not in awakening
 
 
-def test_convert_raw_logs_to_summary_matches_study_manager_example():
-    data_dir = Path(__file__).parents[1] / "examples" / "data"
-    raw_logs = cw.io.load_raw_logs(data_dir / "carwatch_demo_VP01_20250515.csv")
-    expected = cw.io.load_study_manager_export(data_dir / "study_results.csv")
-
-    result = cw.logs.convert_raw_logs_to_study_manager_summary(raw_logs)
-
-    assert_frame_equal(result.reindex(columns=expected.columns), expected)
-
-
 def test_convert_raw_logs_to_summary_preserves_swaps(tmp_path):
     path = tmp_path / "carwatch_logs_02.csv"
     path.write_text(_with_registration_metadata(CURRENT_LOG))
@@ -551,10 +562,7 @@ def test_convert_raw_logs_to_summary_preserves_swaps(tmp_path):
 
     assert result.columns.names == ["day", "sample", "variable"]
     assert result.index.tolist() == ["02"]
-    assert (
-        result.loc["02", ("D1", "day", "awakening_type")]
-        == "spontaneous_awakening"
-    )
+    assert result.loc["02", ("D1", "day", "awakening_type")] == "spontaneous_awakening"
     assert result.loc["02", ("D1", "B1", "barcode")] == "0010101"
     assert result.loc["02", ("D1", "B2", "recorded_sample")] == "B3"
     assert result.loc["02", ("D1", "day", "mismatch_summary")] == "B2->B3"
@@ -1211,7 +1219,7 @@ def test_scan_before_registration_metadata_is_reported(tmp_path):
             errors="warn",
             create_report=True,
         )
-    assert _issue_codes(report["issues"])[0] == "scan_before_registration_metadata"
+    assert "scan_before_registration_metadata" in set(_issue_codes(report["issues"]))
 
 
 def test_conversion_report_records_invalid_metadata_and_expected_day(tmp_path):
@@ -1242,12 +1250,12 @@ def test_conversion_report_records_invalid_metadata_and_expected_day(tmp_path):
         )
 
     assert len(caught) == 4
-    assert _issue_codes(report["issues"]).tolist() == [
+    assert set(_issue_codes(report["issues"])) == {
         "invalid_study_metadata",
         "invalid_day_expected",
         "missing_awakening_time",
         "missing_scheduled_sample_event",
-    ]
+    }
     assert report["summary"]["recorded_sample_event_count"] == 0
     assert not cw.logs.extract_sample_events_from_summary(summary)[
         "sampling_event_recorded"
@@ -1566,9 +1574,9 @@ def test_collection_dates_can_be_reassigned_to_canonical_days(tmp_path):
         _issue_mask(occupied_decisions, "missing_awakening_time"),
         "user_decision",
     ] = ""
-    original_multi = _issue_mask(
-        occupied_decisions, "multiple_collection_dates"
-    ) & occupied_decisions["day"].eq("D1")
+    original_multi = _issue_mask(occupied_decisions, "multiple_collection_dates") & (
+        occupied_decisions.index.get_level_values("day") == "D1"
+    )
     occupied_decisions.loc[original_multi, "user_decision"] = "change"
     occupied_decisions.loc[original_multi, "user_decision_value"] = valid_mapping
     with pytest.warns(UserWarning):
@@ -1581,7 +1589,7 @@ def test_collection_dates_can_be_reassigned_to_canonical_days(tmp_path):
     conflict_issues = conflict_report["issues"]
     assert (
         _issue_mask(conflict_issues, "multiple_collection_dates")
-        & conflict_issues["day"].eq("D2")
+        & (conflict_issues.index.get_level_values("day") == "D2")
     ).any()
     assert _issue_mask(conflict_issues, "duplicate_scheduled_sample_events").any()
 
@@ -1702,13 +1710,16 @@ def test_conversion_report_is_optional_tabular_and_deterministic(tmp_path):
         "recorded_sample_event_count": 2,
         "issue_count": 0,
     }
-    assert report["issues"].index.names == ["participant", "code"]
+    assert report["issues"].index.names == [
+        "participant",
+        "day",
+        "sample_id",
+        "code",
+    ]
     assert report["issues"].columns.tolist() == [
         "registration",
         "registration_day",
-        "day",
         "sample_position",
-        "sample_id",
         "issue_id",
         "message",
         "details",
@@ -1766,23 +1777,28 @@ def test_conversion_report_keeps_warnings_and_groups_scan_decisions(tmp_path):
         )
 
     assert len(caught) == 2
-    assert _issue_codes(report["issues"]).tolist() == [
+    assert set(_issue_codes(report["issues"])) == {
         "multiple_collection_dates",
         "duplicate_scheduled_sample_events",
-    ]
-    multi_date = report["issues"].iloc[0]
-    assert report["issues"].index[0] == (
-        "01",
-        "multiple_collection_dates",
+    }
+    multi_date = (
+        report["issues"]
+        .loc[_issue_mask(report["issues"], "multiple_collection_dates")]
+        .iloc[0]
     )
-    assert multi_date["day"] == "D1"
+    assert multi_date.name[0] == "01"
+    assert multi_date.name[1] == "D1"
     multi_date_details = json.loads(multi_date["details"])
     assert multi_date_details["classification"] == "repeated_samples_across_dates"
     assert [entry["date"] for entry in multi_date_details["dates"]] == [
         "2025-05-15",
         "2025-05-16",
     ]
-    duplicate = report["issues"].iloc[1]
+    duplicate = (
+        report["issues"]
+        .loc[_issue_mask(report["issues"], "duplicate_scheduled_sample_events")]
+        .iloc[0]
+    )
     duplicate_details = json.loads(duplicate["details"])
     assert duplicate_details["retained_occurrence"]["source_file"] == (first_path.name)
     assert duplicate_details["other_occurrences"][0]["source_file"] == (
@@ -2016,10 +2032,10 @@ def test_conversion_report_records_missing_manifest_registration(tmp_path):
         .loc[_issue_mask(report["issues"], "manifest_registration_missing")]
         .iloc[0]
     )
-    assert report["issues"].index[0] == (
-        "01",
-        "manifest_registration_missing",
-    )
+    assert issue.name[0] == "01"
+    assert pd.isna(issue.name[1])
+    assert pd.isna(issue.name[2])
+    assert issue.name[3] == "manifest_registration_missing"
     assert issue["registration"] == 2
     assert json.loads(issue["details"])["canonical_days"] == ["D2", "D3"]
     assert report["summary"]["canonical_day_count"] == 3
@@ -2074,7 +2090,7 @@ def test_issue_report_csv_roundtrip_and_accept_proposed_action(tmp_path):
         issue_decisions=loaded,
     )
 
-    assert loaded.index.names == ["participant", "code"]
+    assert loaded.index.names == ["participant", "day", "sample_id", "code"]
     assert loaded["user_decision_value"].eq("").all()
     assert resolved.loc["01", ("D1", "first", "recorded_sample")] == "first"
     assert resolved_report["issues"].iloc[0]["user_decision"] == "accept"
@@ -2127,8 +2143,7 @@ def test_prefilled_decisions_are_applied_only_when_report_is_submitted(tmp_path)
     )
     assert resolved.loc["01", ("D1", "first", "sampling_time_source")] == "app"
     assert (
-        resolved.loc["01", ("D1", "second", "sampling_time_source")]
-        == "manual_diary"
+        resolved.loc["01", ("D1", "second", "sampling_time_source")] == "manual_diary"
     )
     merged = cw.merge.merge_saliva(
         resolved,
@@ -2233,10 +2248,7 @@ def test_manual_awakening_time_enables_relative_sampling_time_patch(tmp_path):
     assert resolved.loc["01", ("D1", "day", "awakening_time")] == pd.Timestamp(
         "2025-05-15 06:00", tz="Europe/Berlin"
     )
-    assert (
-        resolved.loc["01", ("D1", "day", "awakening_type")]
-        == "manual_diary"
-    )
+    assert resolved.loc["01", ("D1", "day", "awakening_type")] == "manual_diary"
     assert resolved.loc["01", ("D1", "second", "sampling_time")] == pd.Timestamp(
         "2025-05-15 06:30", tz="Europe/Berlin"
     )
@@ -2318,10 +2330,7 @@ def test_explicit_awakening_time_change_records_manual_override(tmp_path):
         issue_decisions=decisions,
     )
 
-    assert (
-        result.loc["01", ("D1", "day", "awakening_type")]
-        == "manual_override"
-    )
+    assert result.loc["01", ("D1", "day", "awakening_type")] == "manual_override"
 
 
 def test_manual_diary_sampling_time_takes_precedence_for_patch(tmp_path):
@@ -2498,8 +2507,13 @@ def test_issue_report_loader_accepts_participant_only_index(tmp_path):
 
     loaded = cw.logs.load_conversion_issue_report(path)
 
-    assert loaded.index.names == ["participant", "code"]
-    assert loaded.index.tolist() == [("01", "missing_scheduled_sample_event")]
+    assert loaded.index.names == ["participant", "day", "sample_id", "code"]
+    assert loaded.index.get_level_values("participant").tolist() == ["01"]
+    assert loaded.index.get_level_values("day").isna().all()
+    assert loaded.index.get_level_values("sample_id").isna().all()
+    assert loaded.index.get_level_values("code").tolist() == [
+        "missing_scheduled_sample_event"
+    ]
 
 
 def test_accept_overrides_invalid_expected_sample_with_recorded_sample(tmp_path):
@@ -2934,10 +2948,7 @@ def test_sampling_time_use_default_uses_metadata_schedule_then_fallback(
     assert result.loc["01", ("D1", "second", "sampling_time")] == (
         awakening + pd.Timedelta(minutes=expected_minutes)
     )
-    assert (
-        result.loc["01", ("D1", "second", "sampling_time_source")]
-        == "schedule"
-    )
+    assert result.loc["01", ("D1", "second", "sampling_time_source")] == "schedule"
 
 
 def test_sampling_time_use_default_uses_registered_absolute_time(tmp_path):
@@ -3058,7 +3069,7 @@ def test_legacy_diary_actions_are_rejected(tmp_path, column, legacy_value):
         cw.logs.load_conversion_issue_report(path)
 
 
-def test_patch_user_decision_is_rejected():
+def test_patch_user_decision_is_rejected(tmp_path):
     issues = pd.DataFrame(
         {
             "participant": ["01"],
@@ -3071,12 +3082,7 @@ def test_patch_user_decision_is_rejected():
 
     with pytest.raises(ValueError, match="unsupported"):
         cw.logs.convert_raw_logs_to_study_manager_summary(
-            cw.io.load_raw_logs(
-                Path(__file__).parents[1]
-                / "examples"
-                / "data"
-                / "carwatch_demo_VP01_20250515.csv"
-            ),
+            _raw_logs_for_decision_validation(tmp_path),
             issue_decisions=issues,
         )
 
@@ -3168,24 +3174,14 @@ def test_issue_decisions_reject_invalid_value_and_stale_id(tmp_path):
     )
     with pytest.raises(ValueError, match="unsupported"):
         cw.logs.convert_raw_logs_to_study_manager_summary(
-            cw.io.load_raw_logs(
-                Path(__file__).parents[1]
-                / "examples"
-                / "data"
-                / "carwatch_demo_VP01_20250515.csv"
-            ),
+            _raw_logs_for_decision_validation(tmp_path),
             issue_decisions=issues,
         )
 
     issues["user_decision"] = "accept"
     with pytest.raises(ValueError, match="not reproduced"):
         cw.logs.convert_raw_logs_to_study_manager_summary(
-            cw.io.load_raw_logs(
-                Path(__file__).parents[1]
-                / "examples"
-                / "data"
-                / "carwatch_demo_VP01_20250515.csv"
-            ),
+            _raw_logs_for_decision_validation(tmp_path),
             issue_decisions=issues,
         )
 

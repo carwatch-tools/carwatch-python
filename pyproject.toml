@@ -19,7 +19,7 @@ license = "MIT"
 readme = "README.md"
 
 [project.optional-dependencies]
-interactive = ["ipywidgets>=8,<9"]
+interactive = ["ipydatagrid>=1.4,<2", "ipywidgets>=8,<9"]
 
 
 [build-system]
@@ -57,6 +57,7 @@ remove_jupyter = { cmd = "jupyter kernelspec uninstall carwatch", help = "Remove
 
 [dependency-groups]
 dev = [
+    "ipydatagrid>=1.4,<2",
     "ipykernel>=6,<7",
     "memory-profiler>=0.61.0",
     "nbconvert>=7,<8",

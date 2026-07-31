@@ -67,6 +67,13 @@ def test_participant_folder_loader_is_public():
     assert callable(cw.io.load_raw_logs_from_participant_folders)
 
 
+def test_interactive_issue_editor_is_public_and_documented():
+    assert callable(cw.logs.interactive_conversion_issue_report)
+    documentation = cw.logs.interactive_conversion_issue_report.__doc__ or ""
+    assert "Refresh applies the current decisions" in documentation
+    assert "editor.decisions" in documentation
+
+
 def test_sampling_compliance_checker_is_public_and_documented():
     documentation = cw.logs.convert_raw_logs_to_study_manager_summary.__doc__ or ""
     assert "check_compliance" in documentation

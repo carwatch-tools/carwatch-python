@@ -203,6 +203,38 @@ compliance_summary = cw.compliance.summarize_compliance(study_results)
 fig, ax = cw.plotting.plot_compliance_overview(study_results)
 fig, ax = cw.plotting.plot_timing_deviation(study_results)
 ```
+
+### Resolve conversion issues interactively
+
+The structured conversion report can be reviewed directly in Jupyter instead
+of exporting it to a spreadsheet. Install the interactive extra, create the
+initial report, and use **Refresh remaining issues** after changing decisions.
+The editor retains accepted upstream decisions while showing only issues that
+still require review.
+
+```python
+_, conversion_report = cw.logs.convert_raw_logs_to_study_manager_summary(
+    raw_logs, errors="warn", create_report=True
+)
+editor = cw.logs.interactive_conversion_issue_report(
+    raw_logs,
+    conversion_report["issues"],
+    manual_diary=manual_diary,
+)
+display(editor.widget)
+
+# After resolving and refreshing the issue queue:
+study_results = cw.logs.convert_raw_logs_to_study_manager_summary(
+    raw_logs,
+    errors="raise",
+    issue_decisions=editor.decisions,
+    manual_diary=manual_diary,
+)
+```
+
+CSV export and `cw.logs.load_conversion_issue_report()` remain available when
+decisions need to be reviewed outside Jupyter.
+
 The cohort-level protocol and, when necessary, the detailed registration
 schedule can optionally be inspected with:
 

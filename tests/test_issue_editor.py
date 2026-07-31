@@ -1,0 +1,241 @@
+import builtins
+import warnings
+
+import pandas as pd
+import pytest
+from pandas.testing import assert_frame_equal
+
+import carwatch as cw
+from carwatch import _issue_editor
+from carwatch._conversion_report import ConversionReport
+
+
+def _editor_data(tmp_path):
+    paths = cw.example_data.generate_synthetic_studies(
+        tmp_path,
+        n_participants=1,
+        studies=["car_4day_relative"],
+        validate=False,
+    )
+    root = paths["car_4day_relative"]
+    folders = {path.name: path for path in (root / "logs").iterdir()}
+    raw_logs = cw.io.load_raw_logs_from_participant_folders(folders)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True
+        )
+    diary = cw.io.load_manual_diary(root / "manual_diary.csv")
+    return raw_logs, report["issues"], diary
+
+
+def test_interactive_issue_editor_preserves_report_and_exposes_grid(tmp_path):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    original = issues.copy(deep=True)
+
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+
+    assert type(editor.widget).__name__ == "VBox"
+    assert type(editor.grid).__name__ == "DataGrid"
+    assert editor.grid.data.columns[:8].tolist() == [
+        "participant",
+        "day",
+        "sample_id",
+        "code",
+        "registration",
+        "registration_day",
+        "sample_position",
+        "issue_id",
+    ]
+    assert editor.grid.data["issue_id"].tolist() == issues["issue_id"].tolist()
+    assert_frame_equal(issues, original)
+    assert_frame_equal(editor.decisions, issues)
+
+
+def test_interactive_issue_editor_uses_issue_specific_controls(tmp_path):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+    sample_issue = issues.loc[
+        issues.index.get_level_values("code") == "missing_scheduled_sample_event"
+    ].iloc[0]
+
+    editor._select_issue(str(sample_issue["issue_id"]))
+    decision_values = [value for _, value in editor._decision.options]
+    assert "change" in decision_values
+    assert "override_expected_sample" not in decision_values
+    panel = editor.widget.children[1].children[1]
+    assert "Proposed action" in panel.children[0].value
+    assert type(panel.children[1]).__name__ == "Dropdown"
+    assert "Details" in panel.children[3].value
+
+    editor._decision.value = "change"
+    assert editor._value.value == "use_manual_diary_sampling_time"
+    editor._value.value = "use_default"
+
+    changed = editor.decisions.loc[
+        editor.decisions["issue_id"].eq(sample_issue["issue_id"])
+    ].iloc[0]
+    assert changed["user_decision"] == "change"
+    assert changed["user_decision_value"] == "use_default"
+
+
+def test_interactive_issue_editor_keeps_selected_row_when_decision_changes(tmp_path):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+    issue_id = str(issues.iloc[0]["issue_id"])
+    editor._select_issue(issue_id)
+    editor.grid.select(0, 0, clear_mode="all")
+
+    editor._decision.value = "drop_day"
+
+    assert editor._selected_issue_id == issue_id
+    assert editor.grid.selections == [{"r1": 0, "c1": 0, "r2": 0, "c2": 0}]
+
+
+def test_interactive_issue_editor_refreshes_remaining_issues_and_keeps_history(
+    tmp_path,
+):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+
+    editor.refresh()
+
+    assert editor.grid.data.empty
+    assert len(editor.decisions) == len(issues)
+    final = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=editor.decisions,
+        manual_diary=diary,
+    )
+    samples = cw.logs.extract_sample_events_from_summary(final)
+    assert samples["sampling_time"].notna().all()
+
+
+def test_interactive_issue_editor_refresh_replaces_resolved_rows_with_new_issues():
+    initial = _issue_frame(
+        ["missing_scheduled_sample_event", "duplicate_scheduled_sample_events"]
+    )
+    refreshed = _issue_frame(["non_increasing_sampling_times"])
+
+    def _convert(*args, **kwargs):
+        assert set(kwargs["issue_decisions"]["issue_id"]) == set(initial["issue_id"])
+        return pd.DataFrame(), {"issues": refreshed}
+
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=initial,
+        convert=_convert,
+    )
+    editor.refresh()
+
+    assert editor.grid.data["issue_id"].tolist() == refreshed["issue_id"].tolist()
+    assert editor._selected_issue_id == refreshed.iloc[0]["issue_id"]
+    assert editor.grid.selections == [{"r1": 0, "c1": 0, "r2": 0, "c2": 0}]
+    assert set(editor.decisions["issue_id"]) == set(initial["issue_id"]).union(
+        refreshed["issue_id"]
+    )
+
+
+def test_interactive_issue_editor_keeps_grid_when_refresh_validation_fails(tmp_path):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+    issue_id = str(issues.iloc[0]["issue_id"])
+    editor._set_decision(issue_id, "change", "")
+    before = editor.grid.data.copy()
+
+    editor.refresh()
+
+    assert "Refresh failed" in editor._status.value
+    assert_frame_equal(editor.grid.data, before)
+
+
+def test_interactive_issue_editor_selects_contextual_issue_when_refresh_fails():
+    report = ConversionReport(
+        input_event_count=0,
+        input_participant_count=0,
+        input_source_file_count=0,
+    )
+    report.add_issue(
+        participant="vp15",
+        code="missing_scheduled_sample_event",
+        day="D4",
+        sample_position=2,
+        sample_id="tube-2",
+        message="Sample is missing.",
+        proposed_action="use_manual_diary_sampling_time",
+        proposed_action_description="Use the sampling time from the manual diary.",
+    )
+    report.add_issue(
+        participant="vp15",
+        code="missing_awakening_time",
+        day="D4",
+        message="Awakening is missing.",
+        proposed_action="use_manual_diary_awakening_time",
+        proposed_action_description="Use the awakening time from the manual diary.",
+    )
+    issues = report.issue_frame()
+
+    def _convert(*args, **kwargs):
+        raise ValueError(
+            "Manual diary has no matching participant/day row for 'sampling_time_2': "
+            "participant='vp15', day='D4'."
+        )
+
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=_convert,
+    )
+    expected_issue_id = issues.loc[
+        issues.index.get_level_values("code") == "missing_scheduled_sample_event"
+    ].iloc[0]["issue_id"]
+
+    editor.refresh()
+
+    assert editor._selected_issue_id == expected_issue_id
+    assert editor.grid.selections == [{"r1": 0, "c1": 0, "r2": 0, "c2": 0}]
+    assert "matching issue has been selected" in editor._status.value
+
+
+def test_interactive_issue_editor_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def _missing_grid(name, *args, **kwargs):
+        if name == "ipydatagrid":
+            raise ImportError("missing grid")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _missing_grid)
+    with pytest.raises(ImportError, match="carwatch\\[interactive\\]"):
+        _issue_editor._widget_dependencies()
+
+
+def _issue_frame(codes):
+    report = ConversionReport(
+        input_event_count=0,
+        input_participant_count=0,
+        input_source_file_count=0,
+    )
+    for position, code in enumerate(codes, start=1):
+        report.add_issue(
+            participant="vp01",
+            code=code,
+            day="D1",
+            sample_position=position,
+            sample_id=f"sample-{position}",
+            message=code,
+            proposed_action="use_manual_diary_sampling_time",
+            proposed_action_description="Use the sampling time from the manual diary.",
+        )
+    return report.issue_frame()

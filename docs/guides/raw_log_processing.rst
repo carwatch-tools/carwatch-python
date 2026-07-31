@@ -59,7 +59,8 @@ resolution queue:
     )
     conversion_report["issues"].to_csv("conversion_issues.csv")
 
-The issue table is indexed by participant and issue code. Upstream protocol and
+The issue table is indexed by participant, canonical day, sample identifier,
+and issue code. Upstream protocol and
 day-assignment issues appear before sample-level consequences. The predefined
 ``user_decision="accept"`` cells are recommendations only; the first pass does
 not execute them. Use ``resolution_status`` to distinguish ``unresolved``

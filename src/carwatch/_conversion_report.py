@@ -40,9 +40,7 @@ _ISSUE_CODE_PRIORITY = {
 _ISSUE_COLUMNS = [
     "registration",
     "registration_day",
-    "day",
     "sample_position",
-    "sample_id",
     "issue_id",
     "message",
     "details",
@@ -52,6 +50,7 @@ _ISSUE_COLUMNS = [
     "user_decision",
     "user_decision_value",
 ]
+_ISSUE_INDEX = ["participant", "day", "sample_id", "code"]
 _ALLOWED_USER_DECISIONS = {
     "accept",
     "keep",
@@ -324,21 +323,21 @@ class ConversionReport:
     def issue_frame(self) -> pd.DataFrame:
         """Return issues in their editable tabular representation."""
         if not self.issues:
-            frame = pd.DataFrame(columns=["participant", "code", *_ISSUE_COLUMNS])
+            frame = pd.DataFrame(columns=[*_ISSUE_INDEX, *_ISSUE_COLUMNS])
         else:
             frame = pd.DataFrame(self.issues)
         frame = _sort_issue_frame(frame)
-        frame = frame.set_index(["participant", "code"]).reindex(columns=_ISSUE_COLUMNS)
+        frame = frame.set_index(_ISSUE_INDEX).reindex(columns=_ISSUE_COLUMNS)
         frame.index = pd.MultiIndex.from_arrays(
             [
                 pd.array(frame.index.get_level_values("participant"), dtype="string"),
+                pd.array(frame.index.get_level_values("day"), dtype="string"),
+                pd.array(frame.index.get_level_values("sample_id"), dtype="string"),
                 pd.array(frame.index.get_level_values("code"), dtype="string"),
             ],
-            names=["participant", "code"],
+            names=_ISSUE_INDEX,
         )
         for column in [
-            "day",
-            "sample_id",
             "issue_id",
             "message",
             "details",
@@ -477,7 +476,10 @@ def normalize_issue_decisions(issues: pd.DataFrame) -> pd.DataFrame:
                 "'change' requires a supported value for the issue code; "
                 f"invalid issue IDs {invalid_codes.tolist()}."
             )
-    return _sort_issue_frame(frame).set_index(["participant", "code"])
+    for column in ["day", "sample_id"]:
+        if column not in frame:
+            frame[column] = pd.NA
+    return _sort_issue_frame(frame).set_index(_ISSUE_INDEX)
 
 
 def _decision_state(
@@ -601,6 +603,7 @@ def _sort_issue_frame(frame: pd.DataFrame) -> pd.DataFrame:
         "registration_day",
         "day",
         "sample_position",
+        "sample_id",
         "issue_id",
     ]:
         if column not in frame:
@@ -622,11 +625,12 @@ def _sort_issue_frame(frame: pd.DataFrame) -> pd.DataFrame:
         [
             "_participant_group",
             "_participant_sort",
+            "day",
+            "sample_id",
             "_code_priority",
             "_code_sort",
             "registration",
             "registration_day",
-            "day",
             "sample_position",
             "issue_id",
         ],

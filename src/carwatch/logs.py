@@ -8,7 +8,7 @@ import warnings
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import Literal, overload
+from typing import Any, Literal, overload
 
 import pandas as pd
 from pytz.exceptions import AmbiguousTimeError, NonExistentTimeError
@@ -35,6 +35,7 @@ __all__ = [
     "extract_registration_schedule_from_raw_logs",
     "summarize_protocol",
     "convert_raw_logs_to_study_manager_summary",
+    "interactive_conversion_issue_report",
     "load_conversion_issue_report",
     "extract_day_summary_from_summary",
     "extract_sample_events_from_raw_logs",
@@ -105,7 +106,8 @@ def load_conversion_issue_report(path: str | Path) -> pd.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        Validated issue decisions indexed by ``participant`` and ``code``.
+        Validated issue decisions indexed by ``participant``, ``day``,
+        ``sample_id``, and ``code``.
         Rows are sorted in conversion-resolution order. Empty decision cells
         remain empty and therefore leave the corresponding issue unresolved.
         An existing ``resolution_status`` column is retained for audit purposes
@@ -133,6 +135,105 @@ def load_conversion_issue_report(path: str | Path) -> pd.DataFrame:
         raise ValueError("Conversion issue reports must be CSV files.")
     issues = pd.read_csv(path, dtype="string", keep_default_na=False)
     return normalize_issue_decisions(issues)
+
+
+def interactive_conversion_issue_report(
+    raw_logs: pd.DataFrame,
+    issues: pd.DataFrame,
+    *,
+    protocol_manifest: Sequence[Mapping] | None = None,
+    sampling_schedule: Any = None,
+    manual_diary: pd.DataFrame | None = None,
+    check_compliance: bool = True,
+    compliance_checker: SamplingComplianceChecker | None = None,
+) -> Any:
+    """Create an interactive Jupyter editor for conversion decisions.
+
+    This is the in-notebook alternative to exporting and reloading the
+    ``conversion_report["issues"]`` CSV. It presents unresolved conversion
+    issues in a read-only table and provides context-specific controls for
+    ``user_decision`` and ``user_decision_value``. The editor does not modify
+    the supplied dataframe or convert the logs until its **Refresh remaining
+    issues** button is selected.
+
+    Refresh applies the current decisions to the original logs with
+    ``errors="warn"`` and replaces the table with only still-unresolved issues.
+    After a successful refresh, the editor selects the first remaining issue.
+    If applying a decision fails with participant/day context, it keeps the
+    current table and selects the matching issue for correction.
+    It retains accepted upstream decisions internally, so
+    :attr:`~carwatch._issue_editor.ConversionIssueEditor.decisions` remains the
+    complete executable decision dataframe for final strict conversion.
+
+    Parameters
+    ----------
+    raw_logs
+        Event dataframe returned by :func:`carwatch.io.load_raw_logs`.
+    issues
+        Editable issue dataframe from ``conversion_report["issues"]``. The
+        initial report is advisory: its prefilled ``accept`` values become
+        effective only when the editor is refreshed or the dataframe is passed
+        directly to :func:`convert_raw_logs_to_study_manager_summary`.
+    protocol_manifest, sampling_schedule, manual_diary, check_compliance,
+    compliance_checker
+        Conversion settings forwarded unchanged whenever the editor refreshes.
+        Supply the same settings that were used to create ``issues``.
+
+    Returns
+    -------
+    carwatch._issue_editor.ConversionIssueEditor
+        Handle containing ``widget`` for display, ``grid`` for inspection, and
+        ``decisions`` for the final conversion. The visible grid contains only
+        unresolved issues; ``decisions`` includes the cumulative decision
+        history required to retain accepted upstream corrections.
+
+    Raises
+    ------
+    ImportError
+        If the optional interactive dependencies are unavailable. Install them
+        with ``pip install "carwatch[interactive]"`` or
+        ``uv add "carwatch[interactive]"``.
+    ValueError
+        If ``issues`` is not a valid conversion issue report.
+
+    Examples
+    --------
+    Create an advisory report, then resolve it interactively:
+
+    >>> _, report = convert_raw_logs_to_study_manager_summary(
+    ...     raw_logs, errors="warn", create_report=True
+    ... )
+    >>> editor = interactive_conversion_issue_report(
+    ...     raw_logs, report["issues"], manual_diary=manual_diary
+    ... )
+    >>> display(editor.widget)
+    >>> final = convert_raw_logs_to_study_manager_summary(
+    ...     raw_logs,
+    ...     errors="raise",
+    ...     issue_decisions=editor.decisions,
+    ...     manual_diary=manual_diary,
+    ... )
+
+    Notes
+    -----
+    The interactive editor is intended for Jupyter. CSV export through
+    :meth:`pandas.DataFrame.to_csv` and
+    :func:`load_conversion_issue_report` remains supported for external review
+    or spreadsheet-based decisions.
+
+    """
+    from carwatch._issue_editor import ConversionIssueEditor
+
+    return ConversionIssueEditor(
+        raw_logs=raw_logs,
+        issues=issues,
+        convert=convert_raw_logs_to_study_manager_summary,
+        protocol_manifest=protocol_manifest,
+        sampling_schedule=sampling_schedule,
+        manual_diary=manual_diary,
+        check_compliance=check_compliance,
+        compliance_checker=compliance_checker,
+    )
 
 
 @overload
@@ -278,7 +379,7 @@ def convert_raw_logs_to_study_manager_summary(
     - ``summary``: input/output counts, canonical day count, expected sampling
       positions, recorded sample events, and issue count;
     - ``issues``: a resolution-priority dataframe with the non-unique
-      ``participant``/``code`` index. Context columns identify registration,
+      ``participant``/``day``/``sample_id``/``code`` index. Context columns identify registration,
       registration day, canonical day, sample position, and sample ID.
       ``details`` contains machine-readable JSON, and ``issue_id`` is the stable
       key used during reconversion. ``resolution_status`` is ``unresolved``
@@ -2091,60 +2192,60 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
                 if _is_missing(sample_position):
                     sample_position = position
                 row = {
-                        "sampling_time": sampling_time,
-                        "sampling_time_source": sampling_time_source,
-                        "awakening_time": awakening_time,
-                        "awakening_type": awakening_type,
-                        "time_min": _minutes_between(sampling_time, awakening_time),
-                        "recorded_sample": recorded_sample,
-                        "sample_position": sample_position,
-                        "registration": registration,
-                        "study_name": study_name,
-                        "registration_day": registration_day,
-                        "day_expected": _summary_value_or_na(
+                    "sampling_time": sampling_time,
+                    "sampling_time_source": sampling_time_source,
+                    "awakening_time": awakening_time,
+                    "awakening_type": awakening_type,
+                    "time_min": _minutes_between(sampling_time, awakening_time),
+                    "recorded_sample": recorded_sample,
+                    "sample_position": sample_position,
+                    "registration": registration,
+                    "study_name": study_name,
+                    "registration_day": registration_day,
+                    "day_expected": _summary_value_or_na(
+                        summary,
+                        participant,
+                        (day, sample, "day_expected"),
+                    ),
+                    "day_scanned": _summary_value_or_na(
+                        summary,
+                        participant,
+                        (day, sample, "day_scanned"),
+                    ),
+                    "sampling_event_recorded": (
+                        sampling_time_source == "app"
+                        if pd.notna(sampling_time_source)
+                        else any(
+                            pd.notna(value)
+                            for value in (sampling_time, recorded_sample, barcode)
+                        )
+                    ),
+                    "sample_mismatch": _sample_mismatch(sample, recorded_sample),
+                    **{
+                        variable: _summary_value_or_na(
                             summary,
                             participant,
-                            (day, sample, "day_expected"),
-                        ),
-                        "day_scanned": _summary_value_or_na(
+                            (day, sample, variable),
+                        )
+                        for variable in _COMPLIANCE_SAMPLE_VARIABLES
+                    },
+                    **{
+                        variable: _summary_value_or_na(
                             summary,
                             participant,
-                            (day, sample, "day_scanned"),
-                        ),
-                        "sampling_event_recorded": (
-                            sampling_time_source == "app"
-                            if pd.notna(sampling_time_source)
-                            else any(
-                                pd.notna(value)
-                                for value in (sampling_time, recorded_sample, barcode)
-                            )
-                        ),
-                        "sample_mismatch": _sample_mismatch(sample, recorded_sample),
-                        **{
-                            variable: _summary_value_or_na(
-                                summary,
-                                participant,
-                                (day, sample, variable),
-                            )
-                            for variable in _COMPLIANCE_SAMPLE_VARIABLES
-                        },
-                        **{
-                            variable: _summary_value_or_na(
-                                summary,
-                                participant,
-                                (day, _DAY_SAMPLE, variable),
-                            )
-                            for variable in extra_day_variables
-                        },
-                        **{
-                            variable: _summary_value_or_na(
-                                summary,
-                                participant,
-                                (day, sample, variable),
-                            )
-                            for variable in extra_sample_variables
-                        },
-                    }
+                            (day, _DAY_SAMPLE, variable),
+                        )
+                        for variable in extra_day_variables
+                    },
+                    **{
+                        variable: _summary_value_or_na(
+                            summary,
+                            participant,
+                            (day, sample, variable),
+                        )
+                        for variable in extra_sample_variables
+                    },
+                }
                 rows.append(row)
                 index.append((participant, day, sample))
 
@@ -2645,7 +2746,7 @@ def _diary_patch_timestamp(
     key = (participant, day)
     if key not in diary.index:
         raise ValueError(
-            "Manual diary has no matching participant/day row: "
+            f"Manual diary has no matching participant/day row for {column!r}: "
             f"participant={participant!r}, day={day!r}."
         )
     if column not in diary:

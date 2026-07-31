@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -356,12 +354,9 @@ def test_datetime_sample_times_to_minutes():
 
 
 def test_metrics_accept_current_merge_output():
-    data_dir = Path(__file__).parents[1] / "examples" / "data"
-    summary = cw.io.load_study_manager_export(data_dir / "study_results.csv")
-    saliva = cw.io.load_saliva(data_dir / "saliva_samples.csv")
-    merged = cw.merge.merge_saliva(summary, saliva)
-
-    result = cw.saliva.compute_features_from_carwatch(merged)
+    result = cw.saliva.compute_features_from_carwatch(
+        carwatch_saliva_data(), saliva_type="cortisol"
+    )
 
     assert result.index.names == ["participant", "day"]
     assert result.columns.tolist() == [

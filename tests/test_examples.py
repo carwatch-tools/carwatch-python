@@ -3,6 +3,8 @@ from runpy import run_path
 
 from pandas.testing import assert_frame_equal
 
+import carwatch as cw
+
 
 def test_import_example_runs_with_synthetic_data():
     example = Path(__file__).parents[1] / "examples" / "CARWatch_Import_Example.py"
@@ -32,16 +34,24 @@ def test_import_example_runs_with_synthetic_data():
     assert namespace["mismatches"].index.get_level_values(
         "scheduled_sample"
     ).tolist() == ["B2", "B3"]
-    assert namespace["merged_samples"]["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
-    assert namespace["merged_samples"]["mismatch_corrected"].tolist() == [
+    assert namespace["merged_samples"].index.name == "participant"
+    assert namespace["merged_sample_events"]["cortisol"].tolist() == [
+        1.0,
+        3.0,
+        2.0,
+        4.0,
+    ]
+    assert namespace["merged_sample_events"]["mismatch_corrected"].tolist() == [
         False,
         True,
         True,
         False,
     ]
-    assert namespace["merged_samples"]["sampling_event_recorded"].all()
-    assert namespace["merged_samples"]["lab_value_available"].all()
-    assert namespace["merged_from_raw_logs"]["cortisol"].tolist() == [
+    assert namespace["merged_sample_events"]["sampling_event_recorded"].all()
+    assert namespace["merged_sample_events"]["lab_value_available"].all()
+    assert cw.logs.extract_sample_events_from_summary(
+        namespace["merged_from_raw_logs"]
+    )["cortisol"].tolist() == [
         1.0,
         3.0,
         2.0,

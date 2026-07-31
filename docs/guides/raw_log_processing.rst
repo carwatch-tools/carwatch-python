@@ -153,24 +153,24 @@ filter:
 
 .. code-block:: python
 
-    analysis_samples = cw.drop_non_compliant_samples(study_samples)
+    analysis_results = cw.compliance.drop_non_compliant_samples(study_results)
 
 The complete participant-day is removed by default because one invalid sample
 can invalidate a curve-level feature. Use ``drop_entire_day=False`` to remove
-only the failed sample rows. The default retains samples whose compliance was
+only the failed sample observations. The default retains samples whose compliance was
 intentionally not checked; use ``drop_unassessed=True`` to remove unassessed
-days or samples as well. The same function can be applied to the long dataframe
-returned by ``cw.merge_saliva(...)`` before calculating cortisol features.
+days or samples as well. Canonical wide results remain wide, including after
+laboratory merging.
 
 Save and restore the canonical dataframe without flattening its participant
 index or ``day``/``sample``/``variable`` column levels:
 
 .. code-block:: python
 
-    study_results.to_csv("study_results.csv")
+    cw.io.save_study_results(study_results, "study_results.csv")
     study_results = cw.io.load_study_results("study_results.csv")
 
-For analysis and cortisol merging without registration and log provenance:
+For display-only inspection without registration and log provenance:
 
 .. code-block:: python
 
@@ -183,8 +183,9 @@ The simplified representation retains the day-level collection and awakening
 fields plus ``day_compliant``. Sample-level output includes ``sampling_time``,
 ``recorded_sample``, ``sample_position``, and ``sample_compliant``. The two
 sample identifiers are required for physical-ID swap correction and
-position-based laboratory matching, respectively. Load the full representation
-to inspect resolved schedules, timing deviations, and compliance reasons.
+position-based laboratory matching, respectively. It is deliberately rejected
+by merging, quality-control, plotting, and feature functions. Load the full
+representation for those operations.
 
 ``load_study_results`` reads package-generated canonical results.
 ``load_study_manager_export`` instead reads the original flat CSV export from

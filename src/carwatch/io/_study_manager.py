@@ -31,7 +31,7 @@ _COMPLIANCE_DAY_VARIABLES = {
     "day_compliant",
     "expected_sample_count",
     "recorded_sample_count",
-    "checked_sample_count",
+    "assessed_sample_count",
     "compliant_sample_count",
     "non_compliant_samples",
 }
@@ -41,9 +41,7 @@ _COMPLIANCE_SAMPLE_VARIABLES = {
     "actual_interval_min",
     "scheduled_sampling_time",
     "time_deviation_min",
-    "compliance_checked",
     "sample_compliant",
-    "compliance_reason",
 }
 _COLUMN_LEVELS = ["day", "sample", "variable"]
 _TIMESTAMP_VARIABLES = {
@@ -60,7 +58,7 @@ _INTEGER_VARIABLES = {
     "day_scanned",
     "expected_sample_count",
     "recorded_sample_count",
-    "checked_sample_count",
+    "assessed_sample_count",
     "compliant_sample_count",
 }
 _FLOAT_VARIABLES = {
@@ -71,15 +69,14 @@ _FLOAT_VARIABLES = {
 _BOOLEAN_VARIABLES = {
     "possible_reregistration",
     "day_compliant",
-    "compliance_checked",
     "sample_compliant",
 }
 _STRING_VARIABLES = {
     *_DAY_VARIABLES,
     *_SAMPLE_VARIABLES,
+    "sampling_time_source",
     "non_compliant_samples",
     "schedule_type",
-    "compliance_reason",
     "study_name",
     "registration_sources",
 }
@@ -90,6 +87,11 @@ _SUPPORTED_RESULT_VARIABLES = (
     | _BOOLEAN_VARIABLES
     | _STRING_VARIABLES
 )
+_REMOVED_COMPLIANCE_VARIABLES = {
+    "checked_sample_count",
+    "compliance_checked",
+    "compliance_reason",
+}
 _CANONICAL_DAY = re.compile(r"^D[1-9]\d*$")
 _SAVED_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}(?:$|[ T])")
 _SIMPLE_DAY_VARIABLES = {
@@ -116,8 +118,9 @@ def load_study_results(
     """Load a saved canonical CARWatch study-results dataframe.
 
     Use this function to restore the dataframe returned by
-    :func:`carwatch.logs.convert_raw_logs_to_study_manager_summary` after it was
-    saved with :meth:`pandas.DataFrame.to_csv`. The CSV contains three header
+    :func:`carwatch.logs.convert_raw_logs_to_study_manager_summary` or
+    :func:`carwatch.merge.merge_saliva` after it was saved with
+    :func:`save_study_results`. The CSV contains three header
     rows for the column levels ``day``, ``sample``, and ``variable``, followed
     by the participant index. This format differs from the flat CSV produced by
     the CARWatch Study Manager, which is loaded with
@@ -132,22 +135,22 @@ def load_study_results(
     Parameters
     ----------
     path
-        CSV created from a canonical CARWatch study-results dataframe using
-        ``study_results.to_csv(path)``.
+        CSV created with :func:`save_study_results`.
     tz
         Study timezone. Timestamp values containing an offset are converted to
         this timezone. Timestamp values without an offset are interpreted in
         this timezone. Ambiguous or nonexistent local times are rejected.
     simple
-        Return only fields required for the usual downstream analysis and
-        saliva-merging workflow. Day-level fields are ``date``,
+        Return a display-only subset. Day-level fields are ``date``,
         ``awakening_time``, ``awakening_type``, ``mismatch_summary``,
         and ``day_compliant``.
         Sample-level fields are ``sampling_time``, ``recorded_sample``, and
         ``sample_position`` together with ``sample_compliant``. The scheduled
         sample remains available from the ``sample`` column level.
-        ``recorded_sample`` supports physical-ID matching and swap correction;
-        ``sample_position`` supports positional laboratory matching.
+        Unknown laboratory or researcher-defined variables are retained. This
+        view cannot be merged, quality-checked, plotted, or used for feature
+        calculation because it intentionally omits required provenance and
+        timing fields. Reload with ``simple=False`` for those operations.
 
     Returns
     -------
@@ -171,13 +174,17 @@ def load_study_results(
     -----
     This function is the CSV round-trip counterpart of the raw-log converter:
 
-    >>> study_results.to_csv("study_results.csv")
+    >>> save_study_results(study_results, "study_results.csv")
     >>> restored = load_study_results("study_results.csv")
 
-    CSV does not store arbitrary pandas extension dtypes. The loader therefore
-    derives each dtype from the canonical ``variable`` level rather than using
-    value-based inference. Barcodes such as ``"0010101"`` consequently remain
-    strings with leading zeros.
+    CSV does not store arbitrary pandas extension dtypes. Known CARWatch
+    variables are restored from their canonical schema, so barcodes such as
+    ``"0010101"`` remain strings with leading zeros. Unknown laboratory and
+    researcher-defined variables are inferred as numeric, boolean, or nullable
+    strings from their non-missing values. Legacy ``compliance_checked``,
+    ``compliance_reason``, and ``checked_sample_count`` columns are discarded
+    on loading; their meaning is represented by the nullable
+    ``sample_compliant`` column.
 
     """
     path = Path(path)
@@ -205,6 +212,13 @@ def load_study_results(
             "Saved study results require three CSV header rows named "
             "'day', 'sample', and 'variable'."
         ) from error
+    removed_columns = [
+        column
+        for column in data.columns
+        if str(column[-1]) in _REMOVED_COMPLIANCE_VARIABLES
+    ]
+    if removed_columns:
+        data = data.drop(columns=removed_columns)
     _validate_saved_study_results(data)
 
     participant_values = data.index.astype("string").str.strip()
@@ -237,12 +251,63 @@ def load_study_results(
             data[column] = _parse_saved_floats(data[column], column=column)
         elif variable in _BOOLEAN_VARIABLES:
             data[column] = _parse_saved_booleans(data[column], column=column)
-        else:
+        elif variable in _SUPPORTED_RESULT_VARIABLES:
             data[column] = pd.array(
                 data[column].replace("", pd.NA),
                 dtype="string",
             )
-    return _select_simple_study_results(data) if simple else data
+            if variable == "awakening_type":
+                data[column] = _normalize_awakening_type(data[column])
+        else:
+            data[column] = _infer_saved_variable(data[column])
+    data.attrs["carwatch_display_only"] = False
+    if simple:
+        simple_data = _select_simple_study_results(data)
+        simple_data.attrs["carwatch_display_only"] = True
+        return simple_data
+    return data
+
+
+def save_study_results(data: pd.DataFrame, path: str | Path) -> None:
+    """Save complete canonical Study Results as a three-header CSV.
+
+    This is the counterpart of :func:`load_study_results` and preserves both
+    converted CARWatch fields and laboratory variables added by
+    :func:`carwatch.merge.merge_saliva`. Results are indexed by ``participant``
+    and use the column levels ``day``, ``sample``, and ``variable``. Day-level
+    values use the reserved sample label ``"day"``; measurements such as
+    cortisol are stored at their sampled position.
+
+    ``simple=True`` loader views are deliberately display-only and cannot be
+    saved as canonical results. Reload the complete file with ``simple=False``
+    before analysis or export.
+
+    Parameters
+    ----------
+    data
+        Complete canonical wide Study Results.
+    path
+        Target CSV path.
+
+    Raises
+    ------
+    carwatch.exceptions.SchemaError
+        If ``data`` is malformed or is a display-only ``simple=True`` view.
+    ValueError
+        If the target does not use the ``.csv`` suffix.
+    """
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError("'data' must be a pandas DataFrame.")
+    if data.attrs.get("carwatch_display_only", False):
+        raise SchemaError(
+            "Results loaded with simple=True are display-only and cannot be saved. "
+            "Reload them with simple=False."
+        )
+    path = Path(path)
+    if path.suffix.lower() != ".csv":
+        raise ValueError("Study results must be saved as a CSV file.")
+    _validate_saved_study_results(data)
+    data.to_csv(path)
 
 
 def load_study_manager_export(
@@ -353,22 +418,16 @@ def _validate_saved_study_results(data: pd.DataFrame) -> None:
             "Saved study results contain invalid canonical day identifiers: "
             f"{invalid_days}. Expected values such as 'D1' or 'D2'."
         )
-    invalid_variables = sorted(
-        set(map(str, data.columns.get_level_values("variable"))).difference(
-            _SUPPORTED_RESULT_VARIABLES
-        )
-    )
-    if invalid_variables:
-        raise SchemaError(
-            f"Saved study results contain unsupported variables: {invalid_variables}."
-        )
     invalid_placements = []
     for day, sample, variable in data.columns:
+        if str(variable) not in _SUPPORTED_RESULT_VARIABLES:
+            continue
         day_level = str(sample) == _DAY_SAMPLE
         sample_variable = str(variable) in {
-            *_SAMPLE_VARIABLES,
-            *_COMPLIANCE_SAMPLE_VARIABLES,
-            "sample_position",
+                *_SAMPLE_VARIABLES,
+                *_COMPLIANCE_SAMPLE_VARIABLES,
+                "sampling_time_source",
+                "sample_position",
             "day_expected",
             "day_scanned",
         }
@@ -387,8 +446,25 @@ def _select_simple_study_results(data: pd.DataFrame) -> pd.DataFrame:
         for column in data.columns
         if (column[1] == _DAY_SAMPLE and column[2] in _SIMPLE_DAY_VARIABLES)
         or (column[1] != _DAY_SAMPLE and column[2] in _SIMPLE_SAMPLE_VARIABLES)
+        or column[2] not in _SUPPORTED_RESULT_VARIABLES
     ]
     return data.loc[:, columns].copy()
+
+
+def _infer_saved_variable(values: pd.Series) -> pd.Series:
+    """Infer a laboratory or researcher-defined result variable from CSV text."""
+    cleaned = values.astype("string").str.strip().replace("", pd.NA)
+    non_missing = cleaned.dropna()
+    if non_missing.empty:
+        return pd.Series(pd.array(cleaned, dtype="string"), index=values.index)
+    normalized = non_missing.str.casefold()
+    if normalized.isin(["true", "false"]).all():
+        parsed = cleaned.str.casefold().map({"true": True, "false": False})
+        return pd.Series(pd.array(parsed, dtype="boolean"), index=values.index)
+    numeric = pd.to_numeric(cleaned, errors="coerce")
+    if numeric[cleaned.notna()].notna().all():
+        return pd.Series(pd.array(numeric, dtype="Float64"), index=values.index)
+    return pd.Series(pd.array(cleaned, dtype="string"), index=values.index)
 
 
 def _parse_saved_timestamps(
@@ -522,8 +598,8 @@ def _normalize_participant(
             _get_value(source_row, columns, f"awakening_time_d{day_number}_app"),
             tz=tz,
         )
-        normalized[(day, _DAY_SAMPLE, "awakening_type")] = _get_value(
-            source_row, columns, f"awakening_type_d{day_number}"
+        normalized[(day, _DAY_SAMPLE, "awakening_type")] = _normalize_awakening_type(
+            _get_value(source_row, columns, f"awakening_type_d{day_number}")
         )
         normalized[(day, _DAY_SAMPLE, "mismatch_summary")] = _get_value(
             source_row, columns, f"sample_mismatches_d{day_number}"
@@ -599,6 +675,24 @@ def _set_string_dtypes(data: pd.DataFrame) -> pd.DataFrame:
         }:
             data[column] = pd.array(data[column], dtype="string")
     return data
+
+
+def _normalize_awakening_type(values):
+    """Normalize former awakening-type labels to their provenance values."""
+    if isinstance(values, pd.Series):
+        normalized = values.astype("string").replace(
+            {
+                "self-report": "spontaneous_awakening",
+                "manual": "manual_diary",
+            }
+        )
+        return pd.array(normalized, dtype="string")
+    if pd.isna(values):
+        return pd.NA
+    return {
+        "self-report": "spontaneous_awakening",
+        "manual": "manual_diary",
+    }.get(values, values)
 
 
 def _case_insensitive_columns(data: pd.DataFrame) -> dict[str, str]:

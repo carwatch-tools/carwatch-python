@@ -11,4 +11,5 @@ This is the API Reference for ``carwatch``.
 
     io
     logs
+    compliance
     plotting

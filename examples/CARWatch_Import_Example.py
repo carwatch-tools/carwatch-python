@@ -58,11 +58,12 @@ print(study_days[["mismatch_summary"]])
 # Merge laboratory values by the physical tube that was scanned. The values
 # for B2 and B3 are therefore assigned to their actual sampling positions.
 saliva = cw.io.load_saliva(DATA_DIR / "saliva_samples.csv")
-merged_samples = cw.merge_saliva(study_results, saliva)
-merged_from_raw_logs = cw.merge_saliva(converted_summary, saliva)
+merged_samples = cw.merge.merge_saliva(study_results, saliva)
+merged_from_raw_logs = cw.merge.merge_saliva(converted_summary, saliva)
+merged_sample_events = cw.logs.extract_sample_events_from_summary(merged_samples)
 print("\nSample information merged with saliva measurements")
 print(
-    merged_samples[
+    merged_sample_events[
         [
             "sampling_time",
             "time_min",

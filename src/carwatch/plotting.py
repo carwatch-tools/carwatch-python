@@ -8,6 +8,7 @@ import re
 from typing import Any, Literal
 
 import matplotlib.pyplot as plt
+from matplotlib import dates as mdates
 import numpy as np
 import pandas as pd
 import pingouin as pg
@@ -15,6 +16,7 @@ import seaborn as sns
 from matplotlib.axes import Axes
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 
 from carwatch.compliance import summarize_compliance
 
@@ -31,6 +33,23 @@ _STATUS_COLORS = {
     "Non-compliant": "#d1495b",
     "Unassessed": "#6c757d",
 }
+_TIMELINE_APP_TARGET_COLOR = "#5DADE2"
+_TIMELINE_SOURCE_MARKERS = {
+    "app": "o",
+    "manual_diary": "s",
+    "schedule": "^",
+}
+_TIMELINE_SOURCE_LABELS = {
+    "app": "App",
+    "manual_diary": "Manual diary",
+    "schedule": "Schedule",
+}
+_TIMELINE_AWAKENING_LABELS = {
+    "alarm": "Alarm",
+    "spontaneous_awakening": "Spontaneous awakening",
+    "manual_diary": "Manual diary",
+    "manual_override": "Manual override",
+}
 
 
 def plot_sampling_timeline(
@@ -38,32 +57,40 @@ def plot_sampling_timeline(
     participant: object,
     day: object,
     *,
-    ax: Axes | None = None,
     show_expected: bool = True,
+    **kwargs: Any,
 ) -> tuple[Figure, Axes]:
     """Plot one participant-day's awakening and sample collection timeline.
 
-    Actual scans are coloured by their recorded compliance status. Cross
-    markers identify scheduled/recorded sample mismatches. When registration
-    schedule information is present, planned relative and fixed-clock sample
-    times are shown as vertical grey tick markers. Missing scans remain
-    visible at their planned position.
+    Actual scans are coloured by their recorded compliance status and shaped
+    by timestamp provenance: app scans are circles, manual-diary values are
+    squares, and schedule-derived values are upward triangles. A hollow grey
+    marker shows the protocol target time calculated from the registered
+    schedule. For relative schedules, a light-blue hollow diamond additionally
+    shows the app-updated target time: after every successful scan, CARWatch
+    schedules the next alarm relative to that recorded scan. Arrows and signed
+    deviation labels use this app-updated target, matching the stored
+    compliance result.
+    Cross markers identify scheduled/recorded sample mismatches. Missing scans
+    remain visible as a red cross at their protocol target time.
 
     Parameters
     ----------
     data
-        Long sample table returned by
-        :func:`carwatch.logs.extract_sample_events_from_summary` or
+        Canonical Study Results, a long sample table returned by
+        :func:`carwatch.logs.extract_sample_events_from_summary`, or
         :func:`carwatch.merge_saliva`.
     participant, day
         Exact participant and canonical-day identifiers to display.
-    ax
-        Existing axis to draw on. A new figure and axis are created when
-        omitted.
     show_expected
-        Whether to show planned sample times reconstructed from the stored
-        registration schedule. If a plan cannot be reconstructed for a sample,
-        its actual scan remains displayed.
+        Whether to show protocol and app-updated target times reconstructed
+        from the stored registration schedule. If a target cannot be
+        reconstructed for a sample, its actual scan remains displayed.
+    **kwargs
+        Basic figure and axis customization. Supported keys are ``ax``
+        (an existing :class:`matplotlib.axes.Axes`), ``figsize`` (width,
+        height in inches), ``title``, ``xlabel``, ``ylabel``, ``xlim``, and
+        ``ylim``. ``figsize`` also resizes the figure when ``ax`` is supplied.
 
     Returns
     -------
@@ -94,9 +121,11 @@ def plot_sampling_timeline(
             "expected_interval_min",
             "scheduled_sampling_time",
             "sample_compliant",
-            "compliance_checked",
             "sample_mismatch",
             "recorded_sample",
+            "sampling_time_source",
+            "awakening_type",
+            "date",
         ],
     )
     selected = frame.loc[
@@ -109,40 +138,74 @@ def plot_sampling_timeline(
     selected["sample_position"] = _positive_positions(selected["sample_position"])
     selected = selected.sort_values("sample_position", kind="stable")
     selected["_status"] = _compliance_status(selected)
-    selected["_expected_time"] = _expected_timeline_times(selected)
+    selected["_protocol_target_time"] = _protocol_target_times(selected)
+    selected["_app_target_time"] = _app_target_times(selected)
+    selected["_sampling_time_source"] = _timeline_sampling_sources(selected)
 
-    fig, ax = _get_figure_axis(ax, figsize=(9, 0.9 * len(selected) + 2.6))
-    if show_expected:
-        expected = selected.dropna(subset=["_expected_time"])
-        if not expected.empty:
-            ax.scatter(
-                expected["_expected_time"],
-                expected["sample_position"],
-                marker="|",
-                s=220,
-                linewidths=2.0,
-                color="0.35",
-                label="Planned sampling time",
-                zorder=2,
-            )
+    fig, ax, created_axis, axis_options = _get_figure_axis(
+        kwargs, figsize=(9, 0.9 * len(selected) + 3.7)
+    )
+    protocol_targets = selected.dropna(subset=["_protocol_target_time"])
+    if show_expected and not protocol_targets.empty:
+        ax.scatter(
+            protocol_targets["_protocol_target_time"],
+            protocol_targets["sample_position"],
+            marker="o",
+            s=80,
+            facecolors="white",
+            edgecolors="0.35",
+            linewidths=1.4,
+            label="Protocol target time",
+            zorder=3,
+        )
+
+    updated_targets = selected.loc[
+        selected["_app_target_time"].notna()
+        & (
+            selected["_protocol_target_time"].isna()
+            | selected["_app_target_time"].ne(selected["_protocol_target_time"])
+        )
+    ]
+    if show_expected and not updated_targets.empty:
+        ax.scatter(
+            updated_targets["_app_target_time"],
+            updated_targets["sample_position"],
+            marker="D",
+            s=64,
+            facecolors="white",
+            edgecolors=_TIMELINE_APP_TARGET_COLOR,
+            linewidths=1.2,
+            label="App-updated target time",
+            zorder=3.5,
+        )
 
     actual = selected.dropna(subset=["sampling_time"])
     if not actual.empty:
-        sns.scatterplot(
-            data=actual,
-            x="sampling_time",
-            y="sample_position",
-            hue="_status",
-            hue_order=_STATUS_ORDER,
-            palette=_STATUS_COLORS,
-            s=95,
-            edgecolor="black",
-            linewidth=0.55,
-            ax=ax,
-            zorder=3,
-        )
+        if show_expected:
+            _add_timing_connectors(ax, actual)
+        for source, marker in _TIMELINE_SOURCE_MARKERS.items():
+            source_data = actual.loc[actual["_sampling_time_source"].eq(source)]
+            if source_data.empty:
+                continue
+            sns.scatterplot(
+                data=source_data,
+                x="sampling_time",
+                y="sample_position",
+                hue="_status",
+                hue_order=_STATUS_ORDER,
+                palette=_STATUS_COLORS,
+                marker=marker,
+                legend=False,
+                s=95,
+                edgecolor="black",
+                linewidth=0.55,
+                ax=ax,
+                zorder=4,
+            )
         if "sample_mismatch" in actual:
-            mismatched = actual.loc[actual["sample_mismatch"].fillna(False)]
+            mismatched = actual.loc[
+                actual["sample_mismatch"].astype("boolean").fillna(False)
+            ]
             if not mismatched.empty:
                 ax.scatter(
                     mismatched["sampling_time"],
@@ -153,34 +216,50 @@ def plot_sampling_timeline(
                     edgecolor="black",
                     linewidths=1.2,
                     label="Recorded sample differs",
-                    zorder=4,
+                    zorder=5,
                 )
 
     missing = selected.loc[
-        selected["sampling_time"].isna() & selected["_expected_time"].notna()
+        selected["sampling_time"].isna()
+        & selected["_protocol_target_time"].notna()
     ]
-    if not missing.empty:
+    if show_expected and not missing.empty:
         ax.scatter(
-            missing["_expected_time"],
+            missing["_protocol_target_time"],
             missing["sample_position"],
             marker="x",
             s=85,
             linewidths=1.6,
             color=_STATUS_COLORS["Non-compliant"],
             label="Missing sampling event",
-            zorder=4,
+            zorder=5,
         )
 
     awakening = selected.get("awakening_time", pd.Series(dtype="datetime64[ns]"))
     awakening = awakening.dropna()
     if not awakening.empty:
+        awakening_type = _format_awakening_type(_timeline_awakening_type(selected))
+        awakening_label = f"Awakening: {awakening_type}"
         ax.axvline(
             awakening.iloc[0],
             color="#264653",
             linestyle="--",
             linewidth=1.5,
-            label="Awakening",
+            label=awakening_label,
             zorder=1,
+        )
+        ax.annotate(
+            awakening_label,
+            xy=(awakening.iloc[0], 1),
+            xycoords=("data", "axes fraction"),
+            xytext=(5, -5),
+            textcoords="offset points",
+            ha="left",
+            va="top",
+            color="#264653",
+            fontsize="small",
+            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8},
+            zorder=6,
         )
 
     labels = selected.apply(
@@ -189,14 +268,26 @@ def plot_sampling_timeline(
     )
     ax.set_yticks(selected["sample_position"])
     ax.set_yticklabels(labels)
-    ax.invert_yaxis()
-    ax.set_xlabel("Local collection time")
-    ax.set_ylabel("Scheduled sample")
-    ax.set_title(f"Sampling timeline: {participant} / {day}")
+    ax.set_ylim(len(selected) + 0.35, 0.45)
+    collection_date = _timeline_collection_date(selected)
+    title = f"Sampling timeline: {participant} / {day}"
+    if collection_date is not None:
+        title += f" ({collection_date:%Y-%m-%d})"
+        ax.xaxis.set_major_formatter(
+            mdates.DateFormatter("%H:%M", tz=collection_date.tz)
+        )
+    _apply_axis_options(
+        ax,
+        axis_options,
+        title=title,
+        xlabel="Local collection time",
+        ylabel="Scheduled sample",
+    )
     ax.grid(axis="x", color="0.9")
     sns.despine(ax=ax, left=True)
-    fig.autofmt_xdate(rotation=0, ha="center")
-    _deduplicate_legend(ax)
+    _add_timeline_legends(ax)
+    if created_axis:
+        fig.subplots_adjust(bottom=0.23)
     return fig, ax
 
 
@@ -205,15 +296,15 @@ def plot_compliance_overview(
     *,
     by: str = "sample_position",
     view: Literal["proportion", "heatmap"] = "proportion",
-    ax: Axes | None = None,
+    **kwargs: Any,
 ) -> tuple[Figure, Axes]:
     """Plot the proportion of compliant, non-compliant, and unassessed samples.
 
     Parameters
     ----------
     data
-        Long sample table returned by
-        :func:`carwatch.logs.extract_sample_events_from_summary` or
+        Canonical Study Results, a long sample table returned by
+        :func:`carwatch.logs.extract_sample_events_from_summary`, or
         :func:`carwatch.merge_saliva`.
     by
         Column or index-level field defining the displayed groups. The default
@@ -222,12 +313,12 @@ def plot_compliance_overview(
     view
         ``"proportion"`` (default) draws the sample-status composition within
         each ``by`` group. ``"heatmap"`` draws one participant-by-day tile:
-        a day is non-compliant when any assessed sample failed, unassessed when
-        no sample failed but at least one was not assessed, and compliant
+        a day is non-compliant when any checked sample failed, unassessed when
+        no sample failed but at least one was not checked, and compliant
         otherwise. The ``by`` argument is ignored for the heatmap.
-    ax
-        Existing axis to draw on. A new figure and axis are created when
-        omitted.
+    **kwargs
+        Basic figure and axis customization. Supported keys are ``ax``,
+        ``figsize``, ``title``, ``xlabel``, ``ylabel``, ``xlim``, and ``ylim``.
 
     Returns
     -------
@@ -240,32 +331,39 @@ def plot_compliance_overview(
     if view not in {"proportion", "heatmap"}:
         raise ValueError("'view' must be either 'proportion' or 'heatmap'.")
     if view == "heatmap":
-        return _plot_compliance_heatmap(data, ax=ax)
-    frame = _plot_frame(
-        data,
-        required=[by, "sample_compliant"],
-        optional=["compliance_checked"],
-    )
-    frame["_status"] = _compliance_status(frame)
+        return _plot_compliance_heatmap(data, **kwargs)
     summary = summarize_compliance(data, group_by=by)
-    fig, ax = _get_figure_axis(ax, figsize=(7, 4.5))
-    sns.histplot(
-        data=frame,
-        x=by,
-        hue="_status",
-        hue_order=_STATUS_ORDER,
-        palette=_STATUS_COLORS,
-        multiple="fill",
-        discrete=True,
-        shrink=0.82,
-        stat="proportion",
-        common_norm=False,
-        ax=ax,
-    )
-    ax.set_xlabel(by.replace("_", " ").title())
-    ax.set_ylabel("Proportion of samples")
+    fig, ax, _, axis_options = _get_figure_axis(kwargs, figsize=(7, 4.5))
+    proportions = pd.DataFrame(
+        {
+            "Compliant": summary["compliant_samples"],
+            "Non-compliant": summary["non_compliant_samples"],
+            "Unassessed": summary["unassessed_samples"],
+        }
+    ).div(summary["total_samples"], axis="index")
+    positions = np.arange(len(proportions))
+    bottom = np.zeros(len(proportions), dtype=float)
+    for status in _STATUS_ORDER:
+        values = proportions[status].to_numpy(dtype=float)
+        ax.bar(
+            positions,
+            values,
+            bottom=bottom,
+            width=0.82,
+            color=_STATUS_COLORS[status],
+            label=status,
+        )
+        bottom += values
+    ax.set_xticks(positions)
+    ax.set_xticklabels([str(value) for value in proportions.index])
     ax.set_ylim(0, 1)
-    ax.set_title(f"Sampling compliance (N = {int(summary['total_samples'].sum())})")
+    _apply_axis_options(
+        ax,
+        axis_options,
+        title=f"Sampling compliance (N = {int(summary['total_samples'].sum())})",
+        xlabel=by.replace("_", " ").title(),
+        ylabel="Proportion of samples",
+    )
     legend = ax.get_legend()
     if legend is not None:
         legend.set_title("Compliance status")
@@ -275,13 +373,12 @@ def plot_compliance_overview(
 
 def _plot_compliance_heatmap(
     data: pd.DataFrame,
-    *,
-    ax: Axes | None,
+    **kwargs: Any,
 ) -> tuple[Figure, Axes]:
     frame = _plot_frame(
         data,
         required=["participant", "day", "sample_compliant"],
-        optional=["compliance_checked"],
+        optional=[],
     )
     frame["_status"] = _compliance_status(frame)
     status_code = (
@@ -297,8 +394,8 @@ def _plot_compliance_heatmap(
     )
     daily = daily.reindex(sorted(daily.index, key=lambda value: str(value).casefold()))
     daily = daily.reindex(columns=sorted(daily.columns, key=_natural_sort_key))
-    fig, ax = _get_figure_axis(
-        ax,
+    fig, ax, _, axis_options = _get_figure_axis(
+        kwargs,
         figsize=(
             max(6, 1.15 * len(daily.columns) + 2),
             max(3.5, 0.35 * len(daily) + 2),
@@ -323,9 +420,13 @@ def _plot_compliance_heatmap(
     )
     colorbar = heatmap.collections[0].colorbar
     colorbar.set_ticklabels(["Non-compliant", "Unassessed", "Compliant"])
-    ax.set_xlabel("Canonical study day")
-    ax.set_ylabel("Participant")
-    ax.set_title("Day-level sampling compliance")
+    _apply_axis_options(
+        ax,
+        axis_options,
+        title="Day-level sampling compliance",
+        xlabel="Canonical study day",
+        ylabel="Participant",
+    )
     return fig, ax
 
 
@@ -333,7 +434,7 @@ def plot_timing_deviation(
     data: pd.DataFrame,
     *,
     by: str = "sample_position",
-    ax: Axes | None = None,
+    **kwargs: Any,
 ) -> tuple[Figure, Axes]:
     """Plot signed deviations from the registered sampling schedule.
 
@@ -344,14 +445,15 @@ def plot_timing_deviation(
     Parameters
     ----------
     data
-        Long sample table containing ``time_deviation_min``. It is provided by
-        registration-aware conversion with compliance checking enabled.
+        Canonical Study Results or a long sample table containing
+        ``time_deviation_min``. It is provided by registration-aware conversion
+        with compliance checking enabled.
     by
         Column or index-level field defining the displayed groups. The default
         is ``sample_position``.
-    ax
-        Existing axis to draw on. A new figure and axis are created when
-        omitted.
+    **kwargs
+        Basic figure and axis customization. Supported keys are ``ax``,
+        ``figsize``, ``title``, ``xlabel``, ``ylabel``, ``xlim``, and ``ylim``.
 
     Returns
     -------
@@ -371,7 +473,7 @@ def plot_timing_deviation(
             "No recorded timing deviations are available. Convert raw logs with "
             "'check_compliance=True' and resolve missing sampling times first."
         )
-    fig, ax = _get_figure_axis(ax, figsize=(7, 4.5))
+    fig, ax, _, axis_options = _get_figure_axis(kwargs, figsize=(7, 4.5))
     sns.boxplot(
         data=frame,
         x=by,
@@ -392,9 +494,13 @@ def plot_timing_deviation(
         ax=ax,
     )
     ax.axhline(0, color="0.25", linewidth=1, linestyle="--", zorder=0)
-    ax.set_xlabel(by.replace("_", " ").title())
-    ax.set_ylabel("Deviation from registered time [min]")
-    ax.set_title("Sampling-time deviation")
+    _apply_axis_options(
+        ax,
+        axis_options,
+        title="Sampling-time deviation",
+        xlabel=by.replace("_", " ").title(),
+        ylabel="Deviation from registered time [min]",
+    )
     sns.despine(ax=ax)
     return fig, ax
 
@@ -406,11 +512,11 @@ def plot_saliva_curve(
     participant: object | None = None,
     day: object | None = None,
     group_by: str | Sequence[str] | None = None,
-    ax: Axes | None = None,
     ci: float | None = 95,
     n_boot: int = 1_000,
     seed: int | None = 0,
     show_individual: bool = True,
+    **kwargs: Any,
 ) -> tuple[Figure, Axes]:
     """Plot CARWatch-aligned saliva curves using actual sampling times.
 
@@ -433,9 +539,6 @@ def plot_saliva_curve(
         Optional column or index-level field(s) defining separate aggregate
         curves, for example ``"condition"``. If omitted, one cohort curve is
         drawn.
-    ax
-        Existing axis to draw on. A new figure and axis are created when
-        omitted.
     ci
         Bootstrap confidence level from 0 to 100, or ``None`` to omit bands.
     n_boot
@@ -445,6 +548,9 @@ def plot_saliva_curve(
         ``None`` for a different interval on each run.
     show_individual
         Whether to draw faint participant-day curves behind group means.
+    **kwargs
+        Basic figure and axis customization. Supported keys are ``ax``,
+        ``figsize``, ``title``, ``xlabel``, ``ylabel``, ``xlim``, and ``ylim``.
 
     Returns
     -------
@@ -499,7 +605,7 @@ def plot_saliva_curve(
         seed=seed,
     )
 
-    fig, ax = _get_figure_axis(ax, figsize=(7.5, 4.8))
+    fig, ax, _, axis_options = _get_figure_axis(kwargs, figsize=(7.5, 4.8))
     if show_individual:
         sns.lineplot(
             data=frame,
@@ -546,9 +652,13 @@ def plot_saliva_curve(
                 linewidth=0,
             )
 
-    ax.set_xlabel("Minutes since awakening")
-    ax.set_ylabel(value.replace("_", " ").title())
-    ax.set_title("Saliva response curve")
+    _apply_axis_options(
+        ax,
+        axis_options,
+        title="Saliva response curve",
+        xlabel="Minutes since awakening",
+        ylabel=value.replace("_", " ").title(),
+    )
     legend = ax.get_legend()
     if legend is not None:
         legend.set_title("Group")
@@ -564,11 +674,7 @@ def _plot_frame(
 ) -> pd.DataFrame:
     if not isinstance(data, pd.DataFrame):
         raise TypeError("'data' must be a pandas DataFrame.")
-    if isinstance(data.columns, pd.MultiIndex):
-        raise ValueError(
-            "Plot functions require a long dataframe. Use "
-            "'extract_sample_events_from_summary' or 'merge_saliva' first."
-        )
+    data = _as_sample_dataframe(data)
     fields = [*required, *[field for field in optional if field not in required]]
     frame = pd.DataFrame(index=range(len(data)))
     for field in fields:
@@ -577,6 +683,17 @@ def _plot_frame(
         elif field in required:
             raise ValueError(f"CARWatch plotting data require {field!r}.")
     return frame
+
+
+def _as_sample_dataframe(data: pd.DataFrame) -> pd.DataFrame:
+    """Return canonical Study Results as the standard long sample view."""
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError("'data' must be a pandas DataFrame.")
+    if not isinstance(data.columns, pd.MultiIndex):
+        return data
+    from carwatch.logs import extract_sample_events_from_summary
+
+    return extract_sample_events_from_summary(data)
 
 
 def _has_field(data: pd.DataFrame, field: str) -> bool:
@@ -621,20 +738,83 @@ def _compliance_status(frame: pd.DataFrame) -> pd.Categorical:
             ["Unassessed"] * len(frame), categories=_STATUS_ORDER, ordered=True
         )
     compliant = frame["sample_compliant"].astype("boolean")
-    if "compliance_checked" in frame:
-        checked = frame["compliance_checked"].astype("boolean").fillna(False)
-    else:
-        checked = compliant.notna()
     status = np.where(
-        ~checked,
+        compliant.isna(),
         "Unassessed",
         np.where(compliant.eq(True).fillna(False), "Compliant", "Non-compliant"),
     )
     return pd.Categorical(status, categories=_STATUS_ORDER, ordered=True)
 
 
-def _expected_timeline_times(frame: pd.DataFrame) -> pd.Series:
-    expected: list[object] = []
+def _timeline_sampling_sources(frame: pd.DataFrame) -> pd.Series:
+    """Validate and return timestamp provenance for displayed sample events."""
+    recorded = frame["sampling_time"].notna()
+    if not recorded.any():
+        return pd.Series(pd.NA, index=frame.index, dtype="string")
+    if "sampling_time_source" not in frame:
+        raise ValueError(
+            "Timeline plots require 'sampling_time_source' for every recorded "
+            "sampling time. Recreate complete Study Results from the raw logs."
+        )
+    sources = frame["sampling_time_source"].astype("string")
+    missing = recorded & sources.isna()
+    if missing.any():
+        samples = frame.loc[missing, "scheduled_sample"].astype(str).tolist()
+        raise ValueError(
+            "Timeline plots require 'sampling_time_source' for every recorded "
+            f"sampling time; missing for scheduled samples {samples!r}."
+        )
+    invalid = recorded & ~sources.isin(_TIMELINE_SOURCE_MARKERS)
+    if invalid.any():
+        values = sources.loc[invalid].drop_duplicates().tolist()
+        raise ValueError(
+            "Timeline plots received unsupported sampling-time sources "
+            f"{values!r}. Expected {list(_TIMELINE_SOURCE_MARKERS)!r}."
+        )
+    return sources
+
+
+def _timeline_awakening_type(frame: pd.DataFrame) -> str:
+    """Return the required provenance label for the displayed awakening time."""
+    if "awakening_type" not in frame:
+        raise ValueError(
+            "Timeline plots require 'awakening_type' when an awakening time is "
+            "displayed. Recreate complete Study Results from the raw logs."
+        )
+    values = frame["awakening_type"].astype("string").dropna().drop_duplicates()
+    if len(values) != 1:
+        raise ValueError(
+            "Timeline plots require exactly one non-missing 'awakening_type' for "
+            "a displayed awakening time."
+        )
+    return str(values.iloc[0])
+
+
+def _format_awakening_type(value: str) -> str:
+    """Return a participant-facing label for an awakening-time source."""
+    return _TIMELINE_AWAKENING_LABELS.get(value, value.replace("_", " ").capitalize())
+
+
+def _timeline_collection_date(frame: pd.DataFrame) -> pd.Timestamp | None:
+    """Return the local collection date used in a timeline title and tick labels."""
+    for field in (
+        "date",
+        "awakening_time",
+        "sampling_time",
+        "_protocol_target_time",
+        "_app_target_time",
+    ):
+        if field not in frame:
+            continue
+        values = pd.to_datetime(frame[field], errors="coerce").dropna()
+        if not values.empty:
+            return pd.Timestamp(values.iloc[0]).normalize()
+    return None
+
+
+def _protocol_target_times(frame: pd.DataFrame) -> pd.Series:
+    """Return static targets calculated directly from the registration schedule."""
+    targets: list[object] = []
     awakening = frame.get("awakening_time", pd.Series(index=frame.index, dtype=object))
     current_relative = (
         awakening.dropna().iloc[0] if not awakening.dropna().empty else pd.NaT
@@ -645,18 +825,113 @@ def _expected_timeline_times(frame: pd.DataFrame) -> pd.Series:
         interval = pd.to_numeric(
             row.get("expected_interval_min", pd.NA), errors="coerce"
         )
-        if schedule_type == "absolute" and pd.notna(absolute):
-            expected.append(absolute)
+        if schedule_type is not pd.NA and schedule_type == "absolute" and pd.notna(
+            absolute
+        ):
+            targets.append(absolute)
         elif (
-            schedule_type == "relative"
+            schedule_type is not pd.NA
+            and schedule_type == "relative"
             and pd.notna(current_relative)
             and pd.notna(interval)
         ):
             current_relative = current_relative + pd.to_timedelta(interval, unit="min")
-            expected.append(current_relative)
+            targets.append(current_relative)
         else:
-            expected.append(pd.NaT)
-    return pd.Series(expected, index=frame.index)
+            targets.append(pd.NaT)
+    return pd.Series(targets, index=frame.index)
+
+
+def _app_target_times(frame: pd.DataFrame) -> pd.Series:
+    """Return targets used by CARWatch after each successful relative scan.
+
+    The first relative target is anchored to awakening. Each later target is
+    anchored to the preceding recorded relative sample, exactly as the app
+    schedules its next alarm. A missing relative scan breaks that chain, so no
+    later adaptive target is inferred until a new supported schedule begins.
+    """
+    targets: list[object] = []
+    awakening = frame.get("awakening_time", pd.Series(index=frame.index, dtype=object))
+    previous_relative_time = (
+        awakening.dropna().iloc[0] if not awakening.dropna().empty else pd.NaT
+    )
+    for _, row in frame.iterrows():
+        schedule_type = row.get("schedule_type", pd.NA)
+        absolute = row.get("scheduled_sampling_time", pd.NaT)
+        interval = pd.to_numeric(
+            row.get("expected_interval_min", pd.NA), errors="coerce"
+        )
+        if schedule_type is not pd.NA and schedule_type == "absolute" and pd.notna(
+            absolute
+        ):
+            targets.append(absolute)
+            continue
+        if schedule_type is pd.NA or schedule_type != "relative":
+            targets.append(pd.NaT)
+            continue
+
+        if pd.notna(previous_relative_time) and pd.notna(interval):
+            targets.append(
+                previous_relative_time + pd.to_timedelta(interval, unit="min")
+            )
+        else:
+            targets.append(pd.NaT)
+
+        sampling_time = row.get("sampling_time", pd.NaT)
+        previous_relative_time = sampling_time if pd.notna(sampling_time) else pd.NaT
+    return pd.Series(targets, index=frame.index)
+
+
+def _add_timing_connectors(ax: Axes, actual: pd.DataFrame) -> None:
+    """Draw app-target-to-recorded arrows and their signed time deviations."""
+    paired = actual.dropna(subset=["_app_target_time"])
+    for _, row in paired.iterrows():
+        planned = row["_app_target_time"]
+        recorded = row["sampling_time"]
+        position = row["sample_position"]
+        status = str(row["_status"])
+        color = _STATUS_COLORS.get(status, "0.45")
+        deviation_min = float(
+            (pd.Timestamp(recorded) - pd.Timestamp(planned)).total_seconds() / 60
+        )
+        if not np.isclose(deviation_min, 0.0):
+            ax.annotate(
+                "",
+                xy=(recorded, position),
+                xytext=(planned, position),
+                arrowprops={
+                    "arrowstyle": "->",
+                    "color": color,
+                    "linewidth": 1.25,
+                    "shrinkA": 7,
+                    "shrinkB": 7,
+                },
+                zorder=2,
+            )
+            midpoint = pd.Timestamp(planned) + (pd.Timestamp(recorded) - pd.Timestamp(planned)) / 2
+            ax.annotate(
+                _format_timing_deviation(deviation_min),
+                xy=(midpoint, position),
+                xytext=(0, -11),
+                textcoords="offset points",
+                ha="center",
+                va="top",
+                color=color,
+                fontsize="small",
+                bbox={
+                    "facecolor": "white",
+                    "edgecolor": "none",
+                    "alpha": 0.78,
+                    "boxstyle": "round,pad=0.12",
+                },
+                zorder=5,
+            )
+
+
+def _format_timing_deviation(deviation_min: float) -> str:
+    if abs(deviation_min) < 1:
+        return f"{deviation_min * 60:+.0f} s"
+    return f"{deviation_min:+.1f} min"
 
 
 def _sample_label(position: int, scheduled_sample: object, row: pd.Series) -> str:
@@ -668,13 +943,52 @@ def _sample_label(position: int, scheduled_sample: object, row: pd.Series) -> st
 
 
 def _get_figure_axis(
-    ax: Axes | None,
+    kwargs: dict[str, Any],
     *,
     figsize: tuple[float, float],
-) -> tuple[Figure, Axes]:
+) -> tuple[Figure, Axes, bool, dict[str, Any]]:
+    """Create or reuse an axis and extract common plotting keyword arguments."""
+    ax = kwargs.pop("ax", None)
+    requested_figsize = kwargs.pop("figsize", figsize)
+    axis_options = {
+        key: kwargs.pop(key)
+        for key in ("title", "xlabel", "ylabel", "xlim", "ylim")
+        if key in kwargs
+    }
+    if kwargs:
+        unexpected = ", ".join(repr(key) for key in sorted(kwargs))
+        raise TypeError(f"Unexpected plotting keyword argument(s): {unexpected}.")
+    if not isinstance(requested_figsize, Sequence) or len(requested_figsize) != 2:
+        raise TypeError("'figsize' must be a two-element (width, height) sequence.")
+    if any(not isinstance(value, Real) or value <= 0 for value in requested_figsize):
+        raise ValueError("'figsize' values must be positive numbers.")
+    figure_size = (float(requested_figsize[0]), float(requested_figsize[1]))
     if ax is None:
-        return plt.subplots(figsize=figsize)
-    return ax.get_figure(), ax
+        fig, ax = plt.subplots(figsize=figure_size)
+        return fig, ax, True, axis_options
+    if not isinstance(ax, Axes):
+        raise TypeError("'ax' must be a matplotlib.axes.Axes instance.")
+    fig = ax.get_figure()
+    fig.set_size_inches(figure_size, forward=True)
+    return fig, ax, False, axis_options
+
+
+def _apply_axis_options(
+    ax: Axes,
+    options: dict[str, Any],
+    *,
+    title: str,
+    xlabel: str,
+    ylabel: str,
+) -> None:
+    """Apply default or explicitly supplied text and limits to a plotting axis."""
+    ax.set_title(options.get("title", title))
+    ax.set_xlabel(options.get("xlabel", xlabel))
+    ax.set_ylabel(options.get("ylabel", ylabel))
+    if "xlim" in options:
+        ax.set_xlim(options["xlim"])
+    if "ylim" in options:
+        ax.set_ylim(options["ylim"])
 
 
 def _deduplicate_legend(ax: Axes) -> None:
@@ -686,6 +1000,65 @@ def _deduplicate_legend(ax: Axes) -> None:
         if label not in unique:
             unique[label] = handle
     ax.legend(unique.values(), unique.keys(), frameon=False, loc="best")
+
+
+def _add_timeline_legends(ax: Axes) -> None:
+    """Add independent legends for timing/compliance and timestamp provenance."""
+    handles, labels = ax.get_legend_handles_labels()
+    unique: dict[str, Any] = {}
+    for handle, label in zip(handles, labels, strict=True):
+        if label.startswith("Awakening: "):
+            continue
+        if label not in unique:
+            unique[label] = handle
+    for status in _STATUS_ORDER:
+        unique[status] = Line2D(
+            [],
+            [],
+            marker="o",
+            linestyle="",
+            markerfacecolor=_STATUS_COLORS[status],
+            markeredgecolor="black",
+            markersize=7,
+            label=status,
+        )
+    timing_legend = ax.legend(
+        unique.values(),
+        unique.keys(),
+        frameon=True,
+        facecolor="white",
+        edgecolor="0.8",
+        framealpha=0.95,
+        loc="upper right",
+    )
+    ax.add_artist(timing_legend)
+    source_handles = [
+        Line2D(
+            [],
+            [],
+            marker=marker,
+            linestyle="",
+            markerfacecolor="0.75",
+            markeredgecolor="0.2",
+            markersize=7,
+            label=_TIMELINE_SOURCE_LABELS[source],
+        )
+        for source, marker in _TIMELINE_SOURCE_MARKERS.items()
+    ]
+    ax.legend(
+        handles=source_handles,
+        title="Sampling-time source",
+        frameon=True,
+        facecolor="white",
+        edgecolor="0.8",
+        framealpha=0.95,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.15),
+        ncol=3,
+        columnspacing=1.4,
+        handletextpad=0.6,
+        borderaxespad=0.3,
+    )
 
 
 def _normalize_group_fields(group_by: str | Sequence[str] | None) -> list[str]:

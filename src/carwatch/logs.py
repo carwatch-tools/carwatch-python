@@ -25,16 +25,11 @@ from carwatch._registrations import (
 )
 from carwatch.compliance import (
     SamplingComplianceChecker,
-    drop_non_compliant_samples,
-    summarize_compliance,
 )
 from carwatch.exceptions import SchemaError
 from carwatch.io._manual_diary import normalize_manual_diary
 
 __all__ = [
-    "SamplingComplianceChecker",
-    "drop_non_compliant_samples",
-    "summarize_compliance",
     "extract_awakening_events_from_raw_logs",
     "extract_awakening_events_from_summary",
     "extract_registration_schedule_from_raw_logs",
@@ -44,6 +39,7 @@ __all__ = [
     "extract_day_summary_from_summary",
     "extract_sample_events_from_raw_logs",
     "extract_sample_events_from_summary",
+    "filter_unresolved_issues",
 ]
 
 _RAW_LOG_INDEX = ["participant", "date", "timestamp"]
@@ -57,11 +53,12 @@ _DAY_VARIABLES = (
     "mismatch_summary",
 )
 _SAMPLE_VARIABLES = ("sampling_time", "barcode", "recorded_sample")
+_TIMING_SOURCE_SAMPLE_VARIABLES = ("sampling_time_source",)
 _COMPLIANCE_DAY_VARIABLES = (
     "day_compliant",
     "expected_sample_count",
     "recorded_sample_count",
-    "checked_sample_count",
+    "assessed_sample_count",
     "compliant_sample_count",
     "non_compliant_samples",
 )
@@ -71,9 +68,7 @@ _COMPLIANCE_SAMPLE_VARIABLES = (
     "actual_interval_min",
     "scheduled_sampling_time",
     "time_deviation_min",
-    "compliance_checked",
     "sample_compliant",
-    "compliance_reason",
 )
 _REGISTRATION_DAY_VARIABLES = (
     "registration",
@@ -261,7 +256,9 @@ def convert_raw_logs_to_study_manager_summary(
         ``create_report=True``, the dataframe and its structured conversion
         report are returned as a tuple. When compliance is enabled, the
         dataframe also stores the resolved schedule, signed timing deviations,
-        sample compliance, and aggregated day compliance.
+        sample compliance, and aggregated day compliance. Each sample's
+        ``sampling_time_source`` is ``"app"``, ``"manual_diary"``, or
+        ``"schedule"``; :func:`carwatch.merge.merge_saliva` preserves it.
 
     Raises
     ------
@@ -666,7 +663,7 @@ def _record_missing_awakening_issues(
         relative_samples = []
         for _, expected in day_schedule.iterrows():
             try:
-                scheduled_value = _scheduled_patch_value(
+                scheduled_value, _ = _scheduled_patch_value(
                     expected,
                     fallback_schedule=fallback_schedule,
                 )
@@ -1624,6 +1621,7 @@ def _registration_summary_columns(
                 (day, sample, variable)
                 for variable in (
                     *_SAMPLE_VARIABLES,
+                    *_TIMING_SOURCE_SAMPLE_VARIABLES,
                     *_REGISTRATION_SAMPLE_VARIABLES,
                     *_COMPLIANCE_SAMPLE_VARIABLES,
                 )
@@ -1717,6 +1715,9 @@ def _registration_participant_row(
             row[(day, sample, "sampling_time")] = (
                 scan["sampling_time"] if scan is not None else pd.NaT
             )
+            row[(day, sample, "sampling_time_source")] = (
+                "app" if scan is not None else pd.NA
+            )
             row[(day, sample, "barcode")] = (
                 scan["barcode"] if scan is not None else pd.NA
             )
@@ -1783,7 +1784,7 @@ def _registration_day_context(
     return collection_date, {
         "awakening_time": candidate["timestamp"].floor("s"),
         "awakening_type": {
-            "spontaneous_awakening": "self-report",
+            "spontaneous_awakening": "spontaneous_awakening",
             "alarm_stop": "alarm",
         }[candidate["action"]],
     }
@@ -1916,8 +1917,8 @@ def extract_awakening_events_from_raw_logs(raw_logs: pd.DataFrame) -> pd.DataFra
     -------
     pandas.DataFrame
         Columns ``participant``, ``date``, ``awakening_time``, and
-        ``awakening_type``. Types are ``"self-report"`` for
-        ``spontaneous_awakening`` and ``"alarm"`` for ``alarm_stop``.
+        ``awakening_type``. Types are ``"spontaneous_awakening"`` for the
+        corresponding raw app event and ``"alarm"`` for ``alarm_stop``.
 
     Notes
     -----
@@ -1949,7 +1950,10 @@ def extract_awakening_events_from_raw_logs(raw_logs: pd.DataFrame) -> pd.DataFra
     )
     candidate = candidate.drop_duplicates(["participant", "date"], keep="first")
     candidate["awakening_type"] = candidate["action"].map(
-        {"spontaneous_awakening": "self-report", "alarm_stop": "alarm"}
+        {
+            "spontaneous_awakening": "spontaneous_awakening",
+            "alarm_stop": "alarm",
+        }
     )
     result = candidate.rename(columns={"timestamp": "awakening_time"})[
         ["participant", "date", "awakening_time", "awakening_type"]
@@ -1978,18 +1982,57 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
         mismatch indicators. Registration-aware converted summaries also
         contain the resolved ``schedule_type``, expected and actual intervals,
         fixed ``scheduled_sampling_time``, signed ``time_deviation_min``,
-        ``compliance_checked``, ``sample_compliant``, and a concise
-        ``compliance_reason``. Expected positions without a scan remain
-        present.
+        ``sample_compliant``, and ``sampling_time_source``. The latter is
+        ``"app"`` for a raw barcode scan, ``"manual_diary"`` for an accepted
+        diary patch, or ``"schedule"`` for a timing fallback. The latter may
+        originate in the registration metadata or supplied
+        ``sampling_schedule``. This nullable boolean is ``True`` when timing
+        is compliant, ``False`` when the check fails or lacks the information
+        required to determine compliance, and missing when timing was not
+        checked. Expected positions without a scan remain present.
 
     Notes
     -----
-    This is the primary long analysis view used by
-    :func:`carwatch.merge_saliva`. ``sample_mismatch`` compares opaque
-    scheduled and recorded identifiers; it does not interpret their text.
+    This explicit long view is intended for advanced tabular inspection.
+    Standard merging, compliance functions, plotting, and CARWatch feature
+    calculation accept canonical wide Study Results directly and reshape
+    internally. Any sample-level laboratory variables and day-level metadata
+    added by :func:`carwatch.merge.merge_saliva` are retained here.
+    ``sample_mismatch`` compares opaque scheduled and recorded identifiers; it
+    does not interpret their text.
 
     """
     _validate_summary(summary)
+    _ensure_complete_study_results(summary)
+    day_variables = _summary_day_variables(summary)
+    sample_variables = _summary_sample_variables(summary)
+    base_variables = {
+        "sampling_time",
+        "sampling_time_source",
+        "recorded_sample",
+        "barcode",
+        "sample_position",
+        "day_expected",
+        "day_scanned",
+        *_COMPLIANCE_SAMPLE_VARIABLES,
+    }
+    extra_day_variables = [
+        variable
+        for variable in day_variables
+        if variable
+        not in {
+            "date",
+            "awakening_time",
+            "awakening_type",
+            "mismatch_summary",
+            "registration",
+            "study_name",
+            "registration_day",
+        }
+    ]
+    extra_sample_variables = [
+        variable for variable in sample_variables if variable not in base_variables
+    ]
     rows: list[dict] = []
     index: list[tuple] = []
     for participant in summary.index:
@@ -1998,6 +2041,11 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
                 summary,
                 participant,
                 (day, _DAY_SAMPLE, "awakening_time"),
+            )
+            awakening_type = _summary_value_or_na(
+                summary,
+                participant,
+                (day, _DAY_SAMPLE, "awakening_type"),
             )
             registration = _summary_value_or_na(
                 summary,
@@ -2020,6 +2068,11 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
                     participant,
                     (day, sample, "sampling_time"),
                 )
+                sampling_time_source = _summary_value_or_na(
+                    summary,
+                    participant,
+                    (day, sample, "sampling_time_source"),
+                )
                 recorded_sample = _summary_value(
                     summary,
                     participant,
@@ -2037,9 +2090,11 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
                 )
                 if _is_missing(sample_position):
                     sample_position = position
-                rows.append(
-                    {
+                row = {
                         "sampling_time": sampling_time,
+                        "sampling_time_source": sampling_time_source,
+                        "awakening_time": awakening_time,
+                        "awakening_type": awakening_type,
                         "time_min": _minutes_between(sampling_time, awakening_time),
                         "recorded_sample": recorded_sample,
                         "sample_position": sample_position,
@@ -2056,9 +2111,13 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
                             participant,
                             (day, sample, "day_scanned"),
                         ),
-                        "sampling_event_recorded": any(
-                            pd.notna(value)
-                            for value in (sampling_time, recorded_sample, barcode)
+                        "sampling_event_recorded": (
+                            sampling_time_source == "app"
+                            if pd.notna(sampling_time_source)
+                            else any(
+                                pd.notna(value)
+                                for value in (sampling_time, recorded_sample, barcode)
+                            )
                         ),
                         "sample_mismatch": _sample_mismatch(sample, recorded_sample),
                         **{
@@ -2069,8 +2128,24 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
                             )
                             for variable in _COMPLIANCE_SAMPLE_VARIABLES
                         },
+                        **{
+                            variable: _summary_value_or_na(
+                                summary,
+                                participant,
+                                (day, _DAY_SAMPLE, variable),
+                            )
+                            for variable in extra_day_variables
+                        },
+                        **{
+                            variable: _summary_value_or_na(
+                                summary,
+                                participant,
+                                (day, sample, variable),
+                            )
+                            for variable in extra_sample_variables
+                        },
                     }
-                )
+                rows.append(row)
                 index.append((participant, day, sample))
 
     result = pd.DataFrame(
@@ -2080,6 +2155,9 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
         ),
         columns=[
             "sampling_time",
+            "sampling_time_source",
+            "awakening_time",
+            "awakening_type",
             "time_min",
             "recorded_sample",
             "sample_position",
@@ -2091,14 +2169,20 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
             "sampling_event_recorded",
             "sample_mismatch",
             *_COMPLIANCE_SAMPLE_VARIABLES,
+            *extra_day_variables,
+            *extra_sample_variables,
         ],
     )
     result["recorded_sample"] = pd.array(result["recorded_sample"], dtype="string")
+    if "sampling_time_source" in result:
+        result["sampling_time_source"] = pd.array(
+            result["sampling_time_source"], dtype="string"
+        )
     result["sampling_event_recorded"] = result["sampling_event_recorded"].astype(bool)
     result["sample_mismatch"] = pd.array(result["sample_mismatch"], dtype="boolean")
-    for column in ["schedule_type", "compliance_reason"]:
+    for column in ["schedule_type"]:
         result[column] = pd.array(result[column], dtype="string")
-    for column in ["compliance_checked", "sample_compliant"]:
+    for column in ["sample_compliant"]:
         result[column] = pd.array(result[column], dtype="boolean")
     return result
 
@@ -2153,21 +2237,8 @@ def extract_day_summary_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
 
     """
     _validate_summary(summary)
-    variables = list(_DAY_VARIABLES)
-    variables.extend(
-        variable
-        for variable in _REGISTRATION_DAY_VARIABLES
-        if any(
-            (day, _DAY_SAMPLE, variable) in summary.columns for day in _days(summary)
-        )
-    )
-    variables.extend(
-        variable
-        for variable in _COMPLIANCE_DAY_VARIABLES
-        if any(
-            (day, _DAY_SAMPLE, variable) in summary.columns for day in _days(summary)
-        )
-    )
+    _ensure_complete_study_results(summary)
+    variables = _summary_day_variables(summary)
     rows: list[dict] = []
     index: list[tuple] = []
     for participant in summary.index:
@@ -2201,6 +2272,27 @@ def extract_day_summary_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
     if "day_compliant" in result:
         result["day_compliant"] = pd.array(result["day_compliant"], dtype="boolean")
     return result
+
+
+def filter_unresolved_issues(conversion_report: pd.DataFrame) -> pd.DataFrame:
+    """Filter the conversion report to only include unresolved issues.
+
+
+    Parameters
+    ----------
+    conversion_report : pandas.DataFrame
+        The conversion report dataframe returned by
+        :func:`convert_raw_logs_to_study_manager_summary`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A filtered dataframe containing only the unresolved issues from the
+        conversion report.
+
+
+    """
+    return conversion_report[conversion_report["resolution_status"] != "resolved"]
 
 
 def _scheduled_sample(payload: dict) -> str | None:
@@ -2367,10 +2459,11 @@ def _apply_issue_decisions(
                 f"date: participant={participant!r}, day={day!r}, "
                 f"awakening_time={timestamp!s}, collection_date={current_date!s}."
             )
+        awakening_type = "manual_diary" if use_diary else "manual_override"
         for variable, value in [
             ("date", timestamp.normalize()),
             ("awakening_time", timestamp),
-            ("awakening_type", "manual"),
+            ("awakening_type", awakening_type),
         ]:
             column = (day, _DAY_SAMPLE, variable)
             result[column] = result[column].astype(object)
@@ -2495,9 +2588,12 @@ def _patch_sampling_time(
         column = (day, sample_id, "sampling_time")
         summary[column] = summary[column].astype(object)
         summary.at[participant, column] = timestamp
+        source_column = (day, sample_id, "sampling_time_source")
+        summary[source_column] = summary[source_column].astype(object)
+        summary.at[participant, source_column] = "manual_diary"
         return
 
-    scheduled_value = _scheduled_patch_value(
+    scheduled_value, source = _scheduled_patch_value(
         expected_row,
         fallback_schedule=fallback_schedule,
     )
@@ -2528,6 +2624,9 @@ def _patch_sampling_time(
     column = (day, sample_id, "sampling_time")
     summary[column] = summary[column].astype(object)
     summary.at[participant, column] = timestamp
+    source_column = (day, sample_id, "sampling_time_source")
+    summary[source_column] = summary[source_column].astype(object)
+    summary.at[participant, source_column] = source
 
 
 def _diary_patch_timestamp(
@@ -2648,9 +2747,7 @@ def _add_sampling_compliance(
         "actual_interval_min",
         "scheduled_sampling_time",
         "time_deviation_min",
-        "compliance_checked",
         "sample_compliant",
-        "compliance_reason",
     ]
     for row in evaluated.itertuples(index=False):
         if not row.assign_sample_compliance:
@@ -2664,17 +2761,22 @@ def _add_sampling_compliance(
         ["participant", "day"], sort=False
     ):
         recorded = group["sampling_time"].notna()
-        checked = group["compliance_checked"]
         compliant = group["sample_compliant"]
-        failures = group.loc[
-            ~recorded | (checked & ~compliant), "scheduled_sample"
-        ].astype(str)
+        assessed = compliant.notna()
+        non_compliant = compliant.eq(False).fillna(False)
+        failures = group.loc[~recorded | non_compliant, "scheduled_sample"].astype(str)
+        if not recorded.all() or non_compliant.any():
+            day_compliant = False
+        elif assessed.all():
+            day_compliant = True
+        else:
+            day_compliant = pd.NA
         day_values = {
-            "day_compliant": bool(recorded.all() and compliant.loc[checked].all()),
+            "day_compliant": day_compliant,
             "expected_sample_count": len(group),
             "recorded_sample_count": int(recorded.sum()),
-            "checked_sample_count": int(checked.sum()),
-            "compliant_sample_count": int((checked & compliant).sum()),
+            "assessed_sample_count": int(assessed.sum()),
+            "compliant_sample_count": int(compliant.eq(True).fillna(False).sum()),
             "non_compliant_samples": (
                 ";".join(failures.tolist()) if not failures.empty else pd.NA
             ),
@@ -2875,17 +2977,17 @@ def _scheduled_patch_value(
     expected: pd.Series,
     *,
     fallback_schedule,
-) -> float | time:
+) -> tuple[float | time, str]:
     position = int(expected["sample_position"])
     relative = _numeric_schedule(expected["saliva_times"])
     if relative is not None and len(relative) >= position:
-        return float(sum(relative[:position]))
+        return float(sum(relative[:position])), "schedule"
 
     absolute = list(expected["saliva_absolute_times"])
     relative_count = len(relative) if relative is not None else 0
     absolute_position = position - relative_count
     if 1 <= absolute_position <= len(absolute):
-        return _parse_schedule_clock(absolute[absolute_position - 1])
+        return _parse_schedule_clock(absolute[absolute_position - 1]), "schedule"
 
     if fallback_schedule is None:
         raise ValueError(
@@ -2914,9 +3016,9 @@ def _scheduled_patch_value(
             )
         value = values[position - 1]
     try:
-        return float(value)
+        return float(value), "schedule"
     except (TypeError, ValueError):
-        return _parse_schedule_clock(value)
+        return _parse_schedule_clock(value), "schedule"
 
 
 def _numeric_schedule(values) -> list[float] | None:
@@ -2950,21 +3052,20 @@ def _set_summary_string_dtypes(data: pd.DataFrame) -> pd.DataFrame:
             "study_name",
             "barcode",
             "recorded_sample",
+            "sampling_time_source",
             "schedule_type",
-            "compliance_reason",
             "non_compliant_samples",
         }:
             data[column] = pd.array(data[column], dtype="string")
         elif column[-1] in {
             "day_compliant",
-            "compliance_checked",
             "sample_compliant",
         }:
             data[column] = pd.array(data[column], dtype="boolean")
         elif column[-1] in {
             "expected_sample_count",
             "recorded_sample_count",
-            "checked_sample_count",
+            "assessed_sample_count",
             "compliant_sample_count",
         }:
             data[column] = pd.array(data[column], dtype="Int64")
@@ -3009,6 +3110,35 @@ def _validate_summary(summary: pd.DataFrame) -> None:
         )
     if summary.columns.has_duplicates:
         raise SchemaError("Study summary contains duplicate columns.")
+
+
+def _ensure_complete_study_results(summary: pd.DataFrame) -> None:
+    if summary.attrs.get("carwatch_display_only", False):
+        raise SchemaError(
+            "This dataframe was loaded with simple=True and is display-only. "
+            "Reload it with carwatch.io.load_study_results(..., simple=False) "
+            "before merging, quality control, plotting, or feature calculation."
+        )
+
+
+def _summary_day_variables(summary: pd.DataFrame) -> list[str]:
+    return list(
+        dict.fromkeys(
+            str(variable)
+            for _, sample, variable in summary.columns
+            if str(sample) == _DAY_SAMPLE
+        )
+    )
+
+
+def _summary_sample_variables(summary: pd.DataFrame) -> list[str]:
+    return list(
+        dict.fromkeys(
+            str(variable)
+            for _, sample, variable in summary.columns
+            if str(sample) != _DAY_SAMPLE
+        )
+    )
 
 
 def _days(summary: pd.DataFrame) -> list[str]:

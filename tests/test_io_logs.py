@@ -201,10 +201,26 @@ def test_conversion_checks_relative_and_absolute_sampling_compliance(tmp_path):
     assert ("D1", "day", "day_compliant") in simple
     assert ("D1", "noon", "sample_compliant") in simple
     assert ("D1", "noon", "time_deviation_min") not in simple
+    with pytest.raises(SchemaError, match="display-only"):
+        cw.logs.extract_sample_events_from_summary(simple)
+    with pytest.raises(SchemaError, match="display-only"):
+        cw.merge.merge_saliva(
+            simple,
+            pd.DataFrame(
+                {"cortisol": [1.0, 2.0, 3.0, 4.0]},
+                index=pd.MultiIndex.from_tuples(
+                    [("01", "D1", position) for position in range(1, 5)],
+                    names=["participant", "day", "sample_position"],
+                ),
+            ),
+            match_on="position",
+        )
 
     permissive = cw.logs.convert_raw_logs_to_study_manager_summary(
         cw.io.load_raw_logs(path),
-        compliance_checker=cw.SamplingComplianceChecker(absolute_time_tolerance_min=16),
+        compliance_checker=cw.compliance.SamplingComplianceChecker(
+            absolute_time_tolerance_min=16
+        ),
     )
     assert cw.logs.extract_day_summary_from_summary(permissive).loc[
         ("01", "D1"), "day_compliant"
@@ -212,28 +228,27 @@ def test_conversion_checks_relative_and_absolute_sampling_compliance(tmp_path):
 
     absolute_unchecked = cw.logs.convert_raw_logs_to_study_manager_summary(
         cw.io.load_raw_logs(path),
-        compliance_checker=cw.SamplingComplianceChecker(check_absolute_times=False),
+        compliance_checker=cw.compliance.SamplingComplianceChecker(
+            check_absolute_times=False
+        ),
     )
     unchecked_samples = cw.logs.extract_sample_events_from_summary(absolute_unchecked)
-    assert not unchecked_samples.loc[("01", "D1", "noon"), "compliance_checked"]
-    assert unchecked_samples.loc[("01", "D1", "noon"), "sample_compliant"]
-    assert cw.logs.extract_day_summary_from_summary(absolute_unchecked).loc[
-        ("01", "D1"), "day_compliant"
-    ]
+    assert pd.isna(unchecked_samples.loc[("01", "D1", "noon"), "sample_compliant"])
+    assert pd.isna(
+        cw.logs.extract_day_summary_from_summary(absolute_unchecked).loc[
+            ("01", "D1"), "day_compliant"
+        ]
+    )
 
     strict_intervals = cw.logs.convert_raw_logs_to_study_manager_summary(
         cw.io.load_raw_logs(path),
-        compliance_checker=cw.SamplingComplianceChecker(
+        compliance_checker=cw.compliance.SamplingComplianceChecker(
             sampling_delay_tolerance_min=1,
             absolute_time_tolerance_min=16,
         ),
     )
     strict_samples = cw.logs.extract_sample_events_from_summary(strict_intervals)
     assert not strict_samples.loc[("01", "D1", "morning-2"), "sample_compliant"]
-    assert (
-        strict_samples.loc[("01", "D1", "morning-2"), "compliance_reason"]
-        == "sampling_delay_outside_tolerance"
-    )
 
 
 def test_conversion_uses_external_schedule_for_compliance(tmp_path):
@@ -289,11 +304,11 @@ def test_conversion_uses_external_schedule_for_compliance(tmp_path):
 
 
 def test_sampling_compliance_checker_validates_configuration():
-    assert cw.SamplingComplianceChecker().absolute_time_tolerance_min == 15
+    assert cw.compliance.SamplingComplianceChecker().absolute_time_tolerance_min == 15
     with pytest.raises(ValueError, match="finite, non-negative"):
-        cw.SamplingComplianceChecker(sampling_delay_tolerance_min=-1)
+        cw.compliance.SamplingComplianceChecker(sampling_delay_tolerance_min=-1)
     with pytest.raises(TypeError, match="check_absolute_times"):
-        cw.SamplingComplianceChecker(check_absolute_times=1)
+        cw.compliance.SamplingComplianceChecker(check_absolute_times=1)
 
 
 def test_issue_id_does_not_depend_on_proposed_action_text():
@@ -536,7 +551,10 @@ def test_convert_raw_logs_to_summary_preserves_swaps(tmp_path):
 
     assert result.columns.names == ["day", "sample", "variable"]
     assert result.index.tolist() == ["02"]
-    assert result.loc["02", ("D1", "day", "awakening_type")] == "self-report"
+    assert (
+        result.loc["02", ("D1", "day", "awakening_type")]
+        == "spontaneous_awakening"
+    )
     assert result.loc["02", ("D1", "B1", "barcode")] == "0010101"
     assert result.loc["02", ("D1", "B2", "recorded_sample")] == "B3"
     assert result.loc["02", ("D1", "day", "mismatch_summary")] == "B2->B3"
@@ -2107,6 +2125,27 @@ def test_prefilled_decisions_are_applied_only_when_report_is_submitted(tmp_path)
     assert resolved.loc["01", ("D1", "second", "sampling_time")] == pd.Timestamp(
         "2025-05-15 06:43", tz="Europe/Berlin"
     )
+    assert resolved.loc["01", ("D1", "first", "sampling_time_source")] == "app"
+    assert (
+        resolved.loc["01", ("D1", "second", "sampling_time_source")]
+        == "manual_diary"
+    )
+    merged = cw.merge.merge_saliva(
+        resolved,
+        pd.DataFrame(
+            {"cortisol": [1.0, 2.0]},
+            index=pd.MultiIndex.from_tuples(
+                [("01", "D1", 1), ("01", "D1", 2)],
+                names=["participant", "day", "sample_position"],
+            ),
+        ),
+        match_on="position",
+    )
+    merged_events = cw.logs.extract_sample_events_from_summary(merged)
+    assert merged_events["sampling_time_source"].tolist() == [
+        "app",
+        "manual_diary",
+    ]
     assert resolved_report["issues"]["resolution_status"].eq("resolved").all()
 
     cleared = issues.copy()
@@ -2194,7 +2233,10 @@ def test_manual_awakening_time_enables_relative_sampling_time_patch(tmp_path):
     assert resolved.loc["01", ("D1", "day", "awakening_time")] == pd.Timestamp(
         "2025-05-15 06:00", tz="Europe/Berlin"
     )
-    assert resolved.loc["01", ("D1", "day", "awakening_type")] == "manual"
+    assert (
+        resolved.loc["01", ("D1", "day", "awakening_type")]
+        == "manual_diary"
+    )
     assert resolved.loc["01", ("D1", "second", "sampling_time")] == pd.Timestamp(
         "2025-05-15 06:30", tz="Europe/Berlin"
     )
@@ -2242,6 +2284,44 @@ def test_manual_awakening_time_validates_local_timestamp(tmp_path, value, match)
             errors="raise",
             issue_decisions=decisions,
         )
+
+
+def test_explicit_awakening_time_change_records_manual_override(tmp_path):
+    metadata = _study_metadata(["first", "second"])
+    metadata["saliva_times"] = [0, 30]
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text(
+        _log_line(1747282000000, "study_metadata", metadata)
+        + _log_line(
+            1747282435999,
+            "barcode_scanned",
+            {"sample_expected": "first", "sample_scanned": "first"},
+        )
+    )
+    raw_logs = cw.io.load_raw_logs(path)
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+        )
+    decisions = report["issues"].copy()
+    missing_awakening = _issue_mask(decisions, "missing_awakening_time")
+    decisions.loc[missing_awakening, "user_decision"] = "change"
+    decisions.loc[missing_awakening, "user_decision_value"] = "2025-05-15 06:00"
+    missing_sample = _issue_mask(decisions, "missing_scheduled_sample_event")
+    decisions.loc[missing_sample, "user_decision"] = "drop_sample"
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=decisions,
+    )
+
+    assert (
+        result.loc["01", ("D1", "day", "awakening_type")]
+        == "manual_override"
+    )
 
 
 def test_manual_diary_sampling_time_takes_precedence_for_patch(tmp_path):
@@ -2853,6 +2933,10 @@ def test_sampling_time_use_default_uses_metadata_schedule_then_fallback(
     awakening = result.loc["01", ("D1", "day", "awakening_time")]
     assert result.loc["01", ("D1", "second", "sampling_time")] == (
         awakening + pd.Timedelta(minutes=expected_minutes)
+    )
+    assert (
+        result.loc["01", ("D1", "second", "sampling_time_source")]
+        == "schedule"
     )
 
 

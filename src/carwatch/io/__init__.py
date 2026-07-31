@@ -7,7 +7,11 @@ from carwatch.io._raw_logs import (
 )
 from carwatch.io._saliva import load_saliva
 from carwatch.io._source_audit import summarize_source_audit
-from carwatch.io._study_manager import load_study_manager_export, load_study_results
+from carwatch.io._study_manager import (
+    load_study_manager_export,
+    load_study_results,
+    save_study_results,
+)
 
 __all__ = [
     "load_manual_diary",
@@ -16,5 +20,6 @@ __all__ = [
     "load_saliva",
     "load_study_manager_export",
     "load_study_results",
+    "save_study_results",
     "summarize_source_audit",
 ]

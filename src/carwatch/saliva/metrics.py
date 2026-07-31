@@ -479,7 +479,9 @@ def compute_features_from_carwatch(
     Parameters
     ----------
     data
-        Long-format dataframe returned by :func:`carwatch.merge_saliva`.
+        Complete canonical wide Study Results returned by
+        :func:`carwatch.merge.merge_saliva`, or the explicit long sample view
+        from :func:`carwatch.logs.extract_sample_events_from_summary`.
     saliva_type
         Measurement column or columns for which features are computed.
     slope_pairs
@@ -501,6 +503,10 @@ def compute_features_from_carwatch(
     """
     if not isinstance(data, pd.DataFrame):
         raise TypeError("CARWatch saliva data must be a pandas DataFrame.")
+    if isinstance(data.columns, pd.MultiIndex):
+        from carwatch.logs import extract_sample_events_from_summary
+
+        data = extract_sample_events_from_summary(data)
 
     sample_index_names = {"sample", "scheduled_sample", "sample_position"}
     group_levels = [

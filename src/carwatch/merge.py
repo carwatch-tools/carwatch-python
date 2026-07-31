@@ -41,7 +41,7 @@ def merge_saliva(
     match_on: Literal["sample", "position"] = "sample",
     missing_carwatch_data: Literal["ignore", "raise"] = "ignore",
 ) -> pd.DataFrame:
-    """Merge laboratory measurements with a CARWatch Study Manager summary.
+    """Add laboratory measurements to canonical wide CARWatch Study Results.
 
     By default, laboratory samples are matched to ``recorded_sample`` from the
     app. This assigns accidentally swapped tubes to the sampling position at
@@ -51,15 +51,20 @@ def merge_saliva(
     Parameters
     ----------
     study_results
-        Study Manager summary returned by
-        :func:`carwatch.io.load_study_manager_export`.
+        Complete canonical wide Study Results returned by the raw-log converter
+        or :func:`carwatch.io.load_study_results` with ``simple=False``.
+        Results already containing laboratory variables may be supplied to add
+        another measurement. Existing variable names are never overwritten.
     saliva
         Measurements indexed by ``participant`` and physical ``sample`` IDs,
         or by ``participant``, ``day``, and ``sample_position`` when
         ``match_on="position"``. These required levels may appear in any index
         order. Additional index levels are retained as ordinary columns in the
         merged result, but do not widen the merge key; the required levels must
-        therefore remain unique.
+        therefore remain unique. Numeric measurement columns are stored at the
+        matching sample position. Additional index levels that are constant
+        within every participant-day become day-level variables; otherwise
+        they become sample-level variables.
     correct_swaps
         Match laboratory tubes using ``recorded_sample``. Set to ``False`` to
         merge measurements by ``scheduled_sample`` instead.
@@ -74,19 +79,55 @@ def merge_saliva(
     Returns
     -------
     pandas.DataFrame
-        Study sampling positions and laboratory samples indexed by
-        ``participant``, ``day``, and ``scheduled_sample``. Availability,
-        mismatch correction, and recorded-event status remain explicit in
-        boolean provenance columns.
+        Canonical wide Study Results, indexed by ``participant`` with column
+        levels ``day``, ``sample``, and ``variable``. This is the same format
+        as the conversion output and can be passed directly to plotting,
+        quality-control, feature, save, and a subsequent saliva merge.
 
     """
     _validate_options(correct_swaps, match_on, missing_carwatch_data)
-
-    sample_events = logs.extract_sample_events_from_summary(study_results)
-    events = _normalize_sample_events(sample_events)
+    # Validate the complete canonical representation before inspecting
+    # laboratory columns, so malformed or display-only results fail clearly.
+    logs.extract_sample_events_from_summary(study_results)
     laboratory, measurement_columns, metadata_columns = _normalize_saliva(
         saliva, match_on=match_on
     )
+    _validate_new_variable_names(study_results, measurement_columns, metadata_columns)
+    merged = _merge_saliva_events(
+        study_results,
+        laboratory,
+        measurement_columns=measurement_columns,
+        metadata_columns=metadata_columns,
+        correct_swaps=correct_swaps,
+        match_on=match_on,
+        missing_carwatch_data=missing_carwatch_data,
+    )
+    return _merge_events_into_summary(
+        study_results,
+        merged,
+        added_variables=[
+            *measurement_columns,
+            *metadata_columns,
+            "lab_value_available",
+            "mismatch_corrected",
+            "recorded_sample_in_schedule",
+        ],
+    )
+
+
+def _merge_saliva_events(
+    study_results: pd.DataFrame,
+    laboratory: pd.DataFrame,
+    *,
+    measurement_columns: list[str],
+    metadata_columns: list[str],
+    correct_swaps: bool,
+    match_on: str,
+    missing_carwatch_data: str,
+) -> pd.DataFrame:
+
+    sample_events = logs.extract_sample_events_from_summary(study_results)
+    events = _normalize_sample_events(sample_events)
     _validate_output_columns(events, measurement_columns, metadata_columns)
 
     events["_event_row"] = range(len(events))
@@ -166,6 +207,99 @@ def merge_saliva(
         else ["_match_position", "_recorded_position"]
     )
     return merged.drop(columns=helper_columns).set_index(_SUMMARY_INDEX)
+
+
+def _validate_new_variable_names(
+    study_results: pd.DataFrame,
+    measurements: list[str],
+    metadata: list[str],
+) -> None:
+    existing = set(map(str, study_results.columns.get_level_values("variable")))
+    conflicts = sorted(existing.intersection([*measurements, *metadata]))
+    if conflicts:
+        raise exceptions.MergeError(
+            "Study Results already contain laboratory or metadata variables: "
+            f"{conflicts}. Use distinct variable names rather than overwriting results."
+        )
+
+
+def _merge_events_into_summary(
+    study_results: pd.DataFrame,
+    merged: pd.DataFrame,
+    *,
+    added_variables: list[str],
+) -> pd.DataFrame:
+    """Place merged long fields back into the canonical wide result schema."""
+    events = merged.reset_index()
+    missing_context = events[["participant", "day", "scheduled_sample"]].isna().any(
+        axis=1
+    )
+    if missing_context.any():
+        values = events.loc[
+            missing_context, ["participant", "day", "scheduled_sample"]
+        ].to_dict(orient="records")
+        raise exceptions.MergeError(
+            "Laboratory data cannot be represented in Study Results because no "
+            f"CARWatch protocol position exists: {values}."
+        )
+
+    result = study_results.copy()
+    result.attrs["carwatch_display_only"] = False
+    available = [
+        variable for variable in dict.fromkeys(added_variables) if variable in events
+    ]
+    for variable in available:
+        if variable in {"recorded_sample_in_schedule"} and events[variable].isna().all():
+            continue
+        if _is_day_metadata(events, variable):
+            _add_day_variable(result, events, variable)
+        else:
+            _add_sample_variable(result, events, variable)
+    result.columns = pd.MultiIndex.from_tuples(
+        result.columns, names=study_results.columns.names
+    )
+    return result
+
+
+def _is_day_metadata(events: pd.DataFrame, variable: str) -> bool:
+    """Classify a merge field globally, so a variable has one stable level."""
+    if variable in {
+        "lab_value_available",
+        "mismatch_corrected",
+        "recorded_sample_in_schedule",
+    }:
+        return False
+    values = events[["participant", "day", variable]].dropna(subset=[variable])
+    if values.empty:
+        return False
+    counts = values.groupby(["participant", "day"], sort=False)[variable].nunique(
+        dropna=True
+    )
+    return bool(counts.le(1).all())
+
+
+def _add_day_variable(result: pd.DataFrame, events: pd.DataFrame, variable: str) -> None:
+    values = (
+        events[["participant", "day", variable]]
+        .groupby(["participant", "day"], as_index=False, sort=False)[variable]
+        .first()
+    )
+    for day in values["day"].drop_duplicates():
+        result[(day, "day", variable)] = pd.NA
+    for row in values.to_dict(orient="records"):
+        result.at[row["participant"], (row["day"], "day", variable)] = row[variable]
+
+
+def _add_sample_variable(result: pd.DataFrame, events: pd.DataFrame, variable: str) -> None:
+    for day, sample in events[["day", "scheduled_sample"]].drop_duplicates().itertuples(
+        index=False
+    ):
+        result[(day, sample, variable)] = pd.NA
+    for row in events.to_dict(orient="records"):
+        result.at[
+            row["participant"],
+            (row["day"], row["scheduled_sample"], variable),
+        ] = row[variable]
 
 
 def _validate_options(

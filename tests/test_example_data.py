@@ -23,8 +23,10 @@ def test_availability_example_data(
     summary = cw.io.load_study_manager_export(data_dir / "study_manager_summary.csv")
     saliva = cw.io.load_saliva(data_dir / "saliva_samples.csv")
 
-    merged = cw.merge_saliva(summary, saliva)
-    result = merged.loc[("01", "D1", sample)]
+    merged = cw.merge.merge_saliva(summary, saliva)
+    result = cw.logs.extract_sample_events_from_summary(merged).loc[
+        ("01", "D1", sample)
+    ]
 
     assert bool(result["sampling_event_recorded"]) is event_recorded
     assert bool(result["lab_value_available"]) is lab_value_available
@@ -36,7 +38,7 @@ def test_availability_example_data_requires_upstream_time_resolution():
     saliva = cw.io.load_saliva(data_dir / "saliva_samples.csv")
 
     with pytest.raises(ValueError, match="missing_carwatch_data"):
-        cw.merge_saliva(
+        cw.merge.merge_saliva(
             summary,
             saliva,
             missing_carwatch_data="impute",

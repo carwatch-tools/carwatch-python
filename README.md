@@ -166,9 +166,9 @@ Create focused day-level and sample-level tables for quality control:
 ```python
 study_days = cw.logs.extract_day_summary_from_summary(study_results)
 study_samples = cw.logs.extract_sample_events_from_summary(study_results)
-analysis_samples = cw.drop_non_compliant_samples(study_samples)
+analysis_results = cw.compliance.drop_non_compliant_samples(study_results)
 
-study_results.to_csv("study_results.csv")
+cw.io.save_study_results(study_results, "study_results.csv")
 ```
 
 `study_days` contains dates, awakening information, registration context, and
@@ -176,10 +176,10 @@ day-level compliance.
 `study_samples` contains actual sampling times, minutes since awakening,
 scheduled and recorded sample IDs, sample positions, timing deviations,
 sample-level compliance, and mismatch indicators.
-`drop_non_compliant_samples()` removes the complete participant-day when any
-sample failed, which protects downstream curve-level features. Pass
-`drop_entire_day=False` to remove only the failed sample rows, or
-`drop_unassessed=True` to also remove days or samples without an assessment.
+`drop_non_compliant_samples()` preserves the canonical wide results format. It
+clears the complete participant-day when any sample failed. Pass
+`drop_entire_day=False` to clear only failed sample observations, or
+`drop_unassessed=True` to also clear unassessed data.
 
 Visual inspection uses the same final long tables. The timeline is most useful
 when reviewing an individual record; the other plots provide cohort-level
@@ -187,14 +187,14 @@ quality control and cortisol-response checks:
 
 ```python
 fig, ax = cw.plotting.plot_sampling_timeline(
-    study_samples,
+    study_results,
     participant="vp01",
     day="D1",
 )
 
-compliance_summary = cw.summarize_compliance(study_samples)
-fig, ax = cw.plotting.plot_compliance_overview(study_samples)
-fig, ax = cw.plotting.plot_timing_deviation(study_samples)
+compliance_summary = cw.compliance.summarize_compliance(study_results)
+fig, ax = cw.plotting.plot_compliance_overview(study_results)
+fig, ax = cw.plotting.plot_timing_deviation(study_results)
 ```
 The cohort-level protocol and, when necessary, the detailed registration
 schedule can optionally be inspected with:
@@ -213,13 +213,13 @@ Reload package-generated results:
 ```python
 study_results = cw.io.load_study_results(
     "study_results.csv",
-    simple=True,
 )
 ```
 
-`simple=True` retains the fields required for downstream processing and saliva
-merging. If the starting point is a flat export from the CARWatch Study Manager
-rather than package-generated results, use:
+Use `simple=True` only for display or quick inspection. It is intentionally
+rejected by merge, quality-control, plotting, and feature functions; load the
+complete result for those operations. If the starting point is a flat export
+from the CARWatch Study Manager rather than package-generated results, use:
 
 ```python
 study_results = cw.io.load_study_manager_export(
@@ -259,7 +259,7 @@ All non-index measurement columns must be numeric. Additional metadata such as
 Merge by physical tube ID:
 
 ```python
-merged_samples = cw.merge_saliva(
+merged_results = cw.merge.merge_saliva(
     study_results,
     saliva,
     match_on="sample",
@@ -270,7 +270,7 @@ merged_samples = cw.merge_saliva(
 For position-based laboratory data, use:
 
 ```python
-merged_samples = cw.merge_saliva(
+merged_results = cw.merge.merge_saliva(
     study_results,
     saliva,
     match_on="position",
@@ -278,14 +278,15 @@ merged_samples = cw.merge_saliva(
 )
 ```
 
-The result retains expected sampling positions, CARWatch timing information,
-laboratory values, and explicit flags for recorded events, available laboratory
-values, and corrected tube swaps.
+The result remains canonical wide Study Results. It retains CARWatch timing,
+laboratory values at sample level, day-level metadata such as condition, and
+explicit laboratory availability and tube-swap flags. Save it with
+`cw.io.save_study_results()` and load it with `cw.io.load_study_results()`.
 
 Plot the aligned cortisol response using actual CARWatch sampling times:
 
 ```python
-fig, ax = cw.plotting.plot_saliva_curve(merged_samples, value="cortisol")
+fig, ax = cw.plotting.plot_saliva_curve(merged_results, value="cortisol")
 ```
 
 ### 8. Compute saliva response features
@@ -295,14 +296,14 @@ them by `sample_position`, and uses the actual `time_min` values:
 
 ```python
 cortisol_features = cw.saliva.compute_features_from_carwatch(
-    merged_samples,
+    merged_results,
     saliva_type="cortisol",
 )
 ```
 
 The output contains AUCg, AUCi, initial value, maximum value, maximum increase,
 and slope features. For generic long-format saliva data that did not originate
-from `merge_saliva`, use `cw.saliva.compute_features()` and specify its grouping
+from `cw.merge.merge_saliva`, use `cw.saliva.compute_features()` and specify its grouping
 and sample levels when required.
 
 See the

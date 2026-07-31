@@ -12,4 +12,5 @@ Input and output
     load_manual_diary
     load_study_manager_export
     load_study_results
+    save_study_results
     load_saliva

@@ -68,8 +68,6 @@ def test_participant_folder_loader_is_public():
 
 
 def test_sampling_compliance_checker_is_public_and_documented():
-    assert cw.logs.SamplingComplianceChecker is cw.SamplingComplianceChecker
-    assert cw.logs.summarize_compliance is cw.summarize_compliance
     documentation = cw.logs.convert_raw_logs_to_study_manager_summary.__doc__ or ""
     assert "check_compliance" in documentation
     assert "compliance_checker" in documentation

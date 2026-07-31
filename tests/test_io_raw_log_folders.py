@@ -45,9 +45,9 @@ def test_load_raw_logs_from_participant_folders_selects_verified_csvs(tmp_path):
         "source",
         "archive_member",
         "logical_source_file",
+        "raw_event_count",
         "status",
         "reason",
-        "raw_event_count",
     ]
     assert set(audit["reason"]) == {
         "selected_extracted_csv",

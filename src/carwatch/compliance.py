@@ -95,9 +95,11 @@ class SamplingComplianceChecker:
         -------
         pandas.DataFrame
             A copy containing the additional columns
-            ``actual_interval_min``, ``time_deviation_min``,
-            ``compliance_checked``, ``sample_compliant``, and
-            ``compliance_reason``.
+        ``actual_interval_min``, ``time_deviation_min``, and
+        ``sample_compliant``. ``sample_compliant`` is ``True`` for a compliant
+        sample and ``False`` when the timing check fails or cannot determine
+        compliance because required timing information is missing. It is
+        missing only when timing was not checked by configuration.
 
         """
         required = {
@@ -119,9 +121,7 @@ class SamplingComplianceChecker:
         result = samples.copy()
         result["actual_interval_min"] = pd.NA
         result["time_deviation_min"] = pd.NA
-        result["compliance_checked"] = False
-        result["sample_compliant"] = False
-        result["compliance_reason"] = pd.NA
+        result["sample_compliant"] = pd.array([pd.NA] * len(result), dtype="boolean")
 
         for _, group in result.groupby(["participant", "day"], sort=False):
             ordered = group.sort_values("sample_position", kind="stable")
@@ -135,30 +135,22 @@ class SamplingComplianceChecker:
                     relative_number += 1
                     is_first_relative = relative_number == 1
                 if pd.isna(sampling_time):
-                    result.at[index, "compliance_reason"] = "missing_sampling_time"
                     if schedule_type == "relative":
                         previous_relative_time = pd.NaT
-                    if schedule_type == "absolute" and not self.check_absolute_times:
-                        result.at[index, "compliance_checked"] = False
-                    else:
-                        result.at[index, "compliance_checked"] = True
+                    if schedule_type != "absolute" or self.check_absolute_times:
+                        result.at[index, "sample_compliant"] = False
                     continue
 
                 if schedule_type == "relative":
                     if is_first_relative:
                         reference_time = row["awakening_time"]
                         tolerance = float(self.awakening_delay_tolerance_min)
-                        missing_reason = "missing_awakening_time"
-                        failure_reason = "awakening_delay_outside_tolerance"
                     else:
                         reference_time = previous_relative_time
                         tolerance = float(self.sampling_delay_tolerance_min)
-                        missing_reason = "missing_previous_sampling_time"
-                        failure_reason = "sampling_delay_outside_tolerance"
                     previous_relative_time = sampling_time
-                    result.at[index, "compliance_checked"] = True
                     if pd.isna(reference_time):
-                        result.at[index, "compliance_reason"] = missing_reason
+                        result.at[index, "sample_compliant"] = False
                         continue
                     actual_interval = _minutes_between(sampling_time, reference_time)
                     deviation = actual_interval - float(row["expected_interval_min"])
@@ -166,9 +158,6 @@ class SamplingComplianceChecker:
                     result.at[index, "actual_interval_min"] = actual_interval
                     result.at[index, "time_deviation_min"] = deviation
                     result.at[index, "sample_compliant"] = compliant
-                    result.at[index, "compliance_reason"] = (
-                        "within_tolerance" if compliant else failure_reason
-                    )
                     continue
 
                 if schedule_type != "absolute":
@@ -179,27 +168,15 @@ class SamplingComplianceChecker:
                         f"sample={row['scheduled_sample']!r}."
                     )
                 if not self.check_absolute_times:
-                    result.at[index, "sample_compliant"] = True
-                    result.at[index, "compliance_reason"] = (
-                        "absolute_time_check_disabled"
-                    )
                     continue
-                result.at[index, "compliance_checked"] = True
                 scheduled_time = row["scheduled_sampling_time"]
                 if pd.isna(scheduled_time):
-                    result.at[index, "compliance_reason"] = (
-                        "missing_scheduled_sampling_time"
-                    )
+                    result.at[index, "sample_compliant"] = False
                     continue
                 deviation = _minutes_between(sampling_time, scheduled_time)
                 compliant = abs(deviation) <= float(self.absolute_time_tolerance_min)
                 result.at[index, "time_deviation_min"] = deviation
                 result.at[index, "sample_compliant"] = compliant
-                result.at[index, "compliance_reason"] = (
-                    "within_tolerance"
-                    if compliant
-                    else "absolute_time_outside_tolerance"
-                )
 
         result["actual_interval_min"] = pd.to_numeric(
             result["actual_interval_min"], errors="coerce"
@@ -207,10 +184,8 @@ class SamplingComplianceChecker:
         result["time_deviation_min"] = pd.to_numeric(
             result["time_deviation_min"], errors="coerce"
         )
-        result["compliance_checked"] = result["compliance_checked"].astype(bool)
-        result["sample_compliant"] = result["sample_compliant"].astype(bool)
-        result["compliance_reason"] = pd.array(
-            result["compliance_reason"], dtype="string"
+        result["sample_compliant"] = pd.array(
+            result["sample_compliant"], dtype="boolean"
         )
         return result
 
@@ -223,17 +198,18 @@ def drop_non_compliant_samples(
 ) -> pd.DataFrame:
     """Remove non-compliant samples or affected study days.
 
-    Use this convenience function with the output of
-    :func:`carwatch.logs.extract_sample_events_from_summary` or
-    :func:`carwatch.merge_saliva`. It performs the corresponding dataframe
-    filter while preserving the original index, columns, row order, and input
-    dataframe.
+    Use this convenience function with canonical Study Results or the explicit
+    long sample view from :func:`carwatch.logs.extract_sample_events_from_summary`.
+    Wide inputs remain wide: dropped observations are represented by missing
+    values, retaining their protocol positions and result schema. Long inputs
+    retain the historical row-filtering behavior.
 
     Parameters
     ----------
     data
-        Long dataframe containing a ``sample_compliant`` column. Each row must
-        represent one sampling position.
+        Complete canonical wide Study Results or a long dataframe containing a
+        ``sample_compliant`` column. ``simple=True`` display-only results are
+        rejected; reload complete results before quality control.
     drop_entire_day
         Remove every sample from the same participant and study day when at
         least one sample is non-compliant. This is the default because a
@@ -241,15 +217,17 @@ def drop_non_compliant_samples(
         daily response curve. Set to ``False`` to remove only the affected
         sample rows. Participant and day may be index levels or columns.
     drop_unassessed
-        Also remove samples whose compliance is missing or whose
-        ``compliance_checked`` value is false. By default, only samples
-        explicitly marked ``sample_compliant=False`` are removed. This retains
-        fixed-time samples when their check was intentionally disabled.
+        Also remove samples whose timing compliance was not checked. By
+        default, only samples explicitly marked ``sample_compliant=False`` are
+        removed. This retains fixed-time samples when their check was
+        intentionally disabled.
 
     Returns
     -------
     pandas.DataFrame
-        A copy containing the retained sample rows.
+        A copy in the same representation as ``data``. For wide results,
+        sample-only removal clears observed and laboratory fields but keeps
+        registered schedule fields; day removal clears all fields for the day.
 
     Raises
     ------
@@ -264,21 +242,20 @@ def drop_non_compliant_samples(
     --------
     Filter extracted CARWatch samples:
 
-    >>> samples = cw.logs.extract_sample_events_from_summary(study_results)
-    >>> samples = cw.drop_non_compliant_samples(samples)
+    >>> analysis_results = cw.compliance.drop_non_compliant_samples(study_results)
 
     Remove only individual non-compliant samples:
 
-    >>> samples = cw.drop_non_compliant_samples(
-    ...     samples,
+    >>> analysis_results = cw.compliance.drop_non_compliant_samples(
+    ...     study_results,
     ...     drop_entire_day=False,
     ... )
 
     Remove affected curves from merged laboratory data before feature
     calculation:
 
-    >>> merged = cw.merge_saliva(study_results, cortisol, match_on="position")
-    >>> merged = cw.drop_non_compliant_samples(merged)
+    >>> merged = cw.merge.merge_saliva(study_results, cortisol, match_on="position")
+    >>> merged = cw.compliance.drop_non_compliant_samples(merged)
 
     """
     if not isinstance(data, pd.DataFrame):
@@ -287,11 +264,9 @@ def drop_non_compliant_samples(
         raise TypeError("'drop_entire_day' must be a boolean.")
     if not isinstance(drop_unassessed, bool):
         raise TypeError("'drop_unassessed' must be a boolean.")
-    if isinstance(data.columns, pd.MultiIndex):
-        raise ValueError(
-            "'drop_non_compliant_samples' expects a long sample dataframe. "
-            "First use 'extract_sample_events_from_summary' or 'merge_saliva'."
-        )
+    wide_input = isinstance(data.columns, pd.MultiIndex)
+    original = data
+    data = _as_sample_dataframe(data)
     if "sample_compliant" not in data:
         raise ValueError(
             "Sample dataframe requires a 'sample_compliant' column. Run raw-log "
@@ -302,9 +277,6 @@ def drop_non_compliant_samples(
         raise ValueError(f"Sample dataframe contains duplicate columns: {duplicates}.")
     flags = _as_boolean_flags(data["sample_compliant"], "sample_compliant")
     remove = flags.eq(False).fillna(drop_unassessed)
-    if drop_unassessed and "compliance_checked" in data:
-        checked = _as_boolean_flags(data["compliance_checked"], "compliance_checked")
-        remove |= checked.ne(True).fillna(True)
     if drop_entire_day:
         participant = _get_field_values(data, "participant")
         day = _get_field_values(data, "day")
@@ -326,25 +298,31 @@ def drop_non_compliant_samples(
                 index=data.index,
                 dtype=bool,
             )
-    return data.loc[~remove].copy()
+    if not wide_input:
+        return data.loc[~remove].copy()
+    return _clear_removed_wide_samples(
+        original,
+        data.loc[remove],
+        drop_entire_day=drop_entire_day,
+    )
 
 
 def find_sampling_anomalies(data: pd.DataFrame) -> pd.DataFrame:
     """Return scans whose sample or expected protocol day does not match.
 
-    This is an inspection helper for the long sample table returned by
-    :func:`carwatch.logs.extract_sample_events_from_summary`. It identifies
-    scheduled/recorded tube mismatches and inconsistencies between
+    This is an inspection helper for canonical Study Results or the long
+    sample table returned by :func:`carwatch.logs.extract_sample_events_from_summary`.
+    It identifies scheduled/recorded tube mismatches and inconsistencies between
     ``day_expected`` and ``day_scanned``. It does not change sample assignments
     or timing data.
 
     Parameters
     ----------
     data
-        Long CARWatch sample dataframe containing ``sample_mismatch``,
-        ``day_expected``, and ``day_scanned``. These fields are retained in the
-        full study-results representation; load it with ``simple=False`` when
-        they are needed for this audit.
+        Canonical Study Results or a long CARWatch sample dataframe containing
+        ``sample_mismatch``, ``day_expected``, and ``day_scanned``. These
+        fields are retained in the full study-results representation; load it
+        with ``simple=False`` when they are needed for this audit.
 
     Returns
     -------
@@ -358,8 +336,7 @@ def find_sampling_anomalies(data: pd.DataFrame) -> pd.DataFrame:
     TypeError
         If ``data`` is not a dataframe.
     ValueError
-        If a wide summary is supplied, required fields are missing, or
-        ``sample_mismatch`` is not boolean.
+        If required fields are missing or ``sample_mismatch`` is not boolean.
 
     Examples
     --------
@@ -367,6 +344,7 @@ def find_sampling_anomalies(data: pd.DataFrame) -> pd.DataFrame:
     >>> anomalies = cw.compliance.find_sampling_anomalies(samples)
 
     """
+    data = _as_sample_dataframe(data)
     _validate_long_sample_dataframe(data, "find_sampling_anomalies")
     required = {"sample_mismatch", "day_expected", "day_scanned"}
     missing = sorted(required.difference(data.columns))
@@ -391,17 +369,18 @@ def find_sampling_anomalies(data: pd.DataFrame) -> pd.DataFrame:
 
 
 def find_non_compliant_samples(data: pd.DataFrame) -> pd.DataFrame:
-    """Return samples explicitly assessed as non-compliant.
+    """Return samples marked non-compliant by the timing check.
 
     This inspection helper complements :func:`drop_non_compliant_samples`.
     It retains the full long sample table schema and does not remove any data.
-    Samples without a completed compliance assessment are not included; use
+    Samples whose timing was not checked are not included; use
     :func:`summarize_compliance` to count them separately.
 
     Parameters
     ----------
     data
-        Long CARWatch sample dataframe containing ``sample_compliant``.
+        Canonical Study Results or a long CARWatch sample dataframe containing
+        ``sample_compliant``.
 
     Returns
     -------
@@ -413,8 +392,7 @@ def find_non_compliant_samples(data: pd.DataFrame) -> pd.DataFrame:
     TypeError
         If ``data`` is not a dataframe.
     ValueError
-        If a wide summary is supplied, ``sample_compliant`` is missing, or its
-        values are not boolean.
+        If ``sample_compliant`` is missing or its values are not boolean.
 
     Examples
     --------
@@ -422,6 +400,7 @@ def find_non_compliant_samples(data: pd.DataFrame) -> pd.DataFrame:
     >>> non_compliant = cw.compliance.find_non_compliant_samples(samples)
 
     """
+    data = _as_sample_dataframe(data)
     _validate_long_sample_dataframe(data, "find_non_compliant_samples")
     if "sample_compliant" not in data:
         raise ValueError("Sample dataframe requires a 'sample_compliant' column.")
@@ -436,19 +415,19 @@ def summarize_compliance(
 ) -> pd.DataFrame:
     """Summarize sampling compliance for quality control and reporting.
 
-    Use this function with the long sample table returned by
-    :func:`carwatch.logs.extract_sample_events_from_summary` or
-    :func:`carwatch.merge_saliva`. It counts assessed compliant and
+    Use this function with canonical Study Results, the long sample table
+    returned by :func:`carwatch.logs.extract_sample_events_from_summary`, or
+    :func:`carwatch.merge_saliva`. It counts checked compliant and
     non-compliant samples separately from samples whose timing was not
-    assessed. The resulting table is also the basis of
+    checked. The resulting table is also the basis of
     :func:`carwatch.plotting.plot_compliance_overview`.
 
     Parameters
     ----------
     data
-        Long CARWatch sample dataframe containing ``sample_compliant``. When
-        available, ``compliance_checked`` and ``sampling_time`` distinguish
-        unassessed and missing samples.
+        Canonical Study Results or a long CARWatch sample dataframe containing
+        ``sample_compliant``. Missing compliance values represent samples whose
+        timing was not checked.
     group_by
         Column or index-level name(s) used to group the summary. The default
         creates one row per registered ``sample_position``. Set to ``"day"``
@@ -463,8 +442,8 @@ def summarize_compliance(
         ``assessed_samples``, ``compliant_samples``,
         ``non_compliant_samples``, ``unassessed_samples``,
         ``missing_sampling_time``, and ``compliance_rate``. The rate is the
-        proportion compliant among assessed samples and is missing when no
-        sample in a group was assessed.
+        proportion compliant among checked samples and is missing when no
+        sample in a group was checked.
 
     Raises
     ------
@@ -477,11 +456,7 @@ def summarize_compliance(
     """
     if not isinstance(data, pd.DataFrame):
         raise TypeError("'data' must be a pandas DataFrame.")
-    if isinstance(data.columns, pd.MultiIndex):
-        raise ValueError(
-            "'summarize_compliance' expects a long sample dataframe. First use "
-            "'extract_sample_events_from_summary' or 'merge_saliva'."
-        )
+    data = _as_sample_dataframe(data)
     if "sample_compliant" not in data:
         raise ValueError("Sample dataframe requires a 'sample_compliant' column.")
     groups = _normalize_group_by(group_by)
@@ -490,12 +465,7 @@ def summarize_compliance(
         frame[field] = _get_field_values(data, field).to_numpy()
 
     compliant = _as_boolean_flags(data["sample_compliant"], "sample_compliant")
-    if "compliance_checked" in data:
-        checked = _as_boolean_flags(data["compliance_checked"], "compliance_checked")
-    else:
-        checked = compliant.notna().astype("boolean")
-
-    assessed = checked.fillna(False).to_numpy(dtype=bool)
+    assessed = compliant.notna().to_numpy(dtype=bool)
     compliant_values = compliant.eq(True).fillna(False).to_numpy(dtype=bool)
     non_compliant_values = compliant.eq(False).fillna(False).to_numpy(dtype=bool)
     frame["assessed_samples"] = assessed
@@ -581,6 +551,65 @@ def _validate_long_sample_dataframe(data: pd.DataFrame, function_name: str) -> N
     if data.columns.duplicated().any():
         duplicates = data.columns[data.columns.duplicated()].unique().tolist()
         raise ValueError(f"Sample dataframe contains duplicate columns: {duplicates}.")
+
+
+def _as_sample_dataframe(data: pd.DataFrame) -> pd.DataFrame:
+    """Return canonical Study Results as the standard long sample view."""
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError("'data' must be a pandas DataFrame.")
+    if not isinstance(data.columns, pd.MultiIndex):
+        return data
+    from carwatch.logs import extract_sample_events_from_summary
+
+    return extract_sample_events_from_summary(data)
+
+
+def _clear_removed_wide_samples(
+    results: pd.DataFrame,
+    removed: pd.DataFrame,
+    *,
+    drop_entire_day: bool,
+) -> pd.DataFrame:
+    """Represent compliance filtering as missing observations in wide results."""
+    result = results.copy()
+    if removed.empty:
+        return result
+    removed_index = removed.reset_index()[["participant", "day", "scheduled_sample"]]
+    if drop_entire_day:
+        for participant, day in removed_index[["participant", "day"]].drop_duplicates().itertuples(
+            index=False
+        ):
+            columns = [column for column in result.columns if column[0] == day]
+            _clear_wide_values(result, participant, columns)
+        return result
+
+    schedule_variables = {
+        "sample_position",
+        "schedule_type",
+        "expected_interval_min",
+        "scheduled_sampling_time",
+    }
+    for participant, day, sample in removed_index.itertuples(index=False):
+        columns = [
+            column
+            for column in result.columns
+            if column[0] == day
+            and column[1] == sample
+            and column[2] not in schedule_variables
+        ]
+        _clear_wide_values(result, participant, columns)
+    return result
+
+
+def _clear_wide_values(
+    result: pd.DataFrame,
+    participant: object,
+    columns: list[tuple],
+) -> None:
+    for column in columns:
+        if pd.api.types.is_bool_dtype(result[column]):
+            result[column] = result[column].astype("boolean")
+        result.at[participant, column] = pd.NA
 
 
 def _as_boolean_flags(values: pd.Series, column: str) -> pd.Series:

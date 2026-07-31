@@ -37,9 +37,9 @@ _SOURCE_AUDIT_COLUMNS = [
     "source",
     "archive_member",
     "logical_source_file",
+    "raw_event_count",
     "status",
     "reason",
-    "raw_event_count",
 ]
 
 
@@ -241,9 +241,10 @@ def load_raw_logs_from_participant_folders(
         kind="stable",
         na_position="last",
     ).reset_index(drop=True)
-    for column in _SOURCE_AUDIT_COLUMNS[:-1]:
-        audit[column] = pd.array(audit[column], dtype="string")
     audit["raw_event_count"] = pd.array(audit["raw_event_count"], dtype="Int64")
+    #for column in _SOURCE_AUDIT_COLUMNS[:-1]:
+    #    audit[column] = pd.array(audit[column], dtype="string")
+    audit = audit[_SOURCE_AUDIT_COLUMNS]
     return result, audit
 
 

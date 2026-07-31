@@ -31,6 +31,7 @@ def _canonical_study_results():
             ("D1", "day", "registration_sources"),
             ("D1", "day", "possible_reregistration"),
             ("D1", "tube-x", "sampling_time"),
+            ("D1", "tube-x", "sampling_time_source"),
             ("D1", "tube-x", "barcode"),
             ("D1", "tube-x", "recorded_sample"),
             ("D1", "tube-x", "sample_position"),
@@ -70,11 +71,12 @@ def _canonical_study_results():
         ("D1", "day", "registration_sources"),
         ("D1", "tube-x", "barcode"),
         ("D1", "tube-x", "recorded_sample"),
+        ("D1", "tube-x", "sampling_time_source"),
     ]
     for column in string_columns:
         data[column] = pd.array([pd.NA, pd.NA], dtype="string")
     data[("D1", "day", "awakening_type")] = pd.array(
-        ["self-report", "alarm"], dtype="string"
+        ["spontaneous_awakening", "alarm"], dtype="string"
     )
     data[("D1", "day", "study_name")] = pd.array(
         ["study-one", "study-one"], dtype="string"
@@ -85,6 +87,9 @@ def _canonical_study_results():
     data[("D1", "tube-x", "barcode")] = pd.array(["0010101", pd.NA], dtype="string")
     data[("D1", "tube-x", "recorded_sample")] = pd.array(
         ["tube-x", pd.NA], dtype="string"
+    )
+    data[("D1", "tube-x", "sampling_time_source")] = pd.array(
+        ["app", "manual_diary"], dtype="string"
     )
     for column in [
         ("D1", "day", "registration"),
@@ -109,9 +114,32 @@ def test_load_study_results_round_trips_canonical_dataframe(tmp_path):
 
     pd.testing.assert_frame_equal(result, expected)
     assert result.loc["01", ("D1", "tube-x", "barcode")] == "0010101"
+    assert result.loc["02", ("D1", "tube-x", "sampling_time_source")] == "manual_diary"
 
 
-def test_load_study_results_simple_keeps_analysis_and_merge_fields(tmp_path):
+def test_save_study_results_round_trips_laboratory_and_metadata_variables(tmp_path):
+    results = _canonical_study_results()
+    results[("D1", "tube-x", "cortisol")] = pd.array([1.5, 2.5], dtype="Float64")
+    results[("D1", "tube-x", "lab_available")] = pd.array(
+        [True, False], dtype="boolean"
+    )
+    results[("D1", "day", "condition")] = pd.array(
+        ["control", "stress"], dtype="string"
+    )
+    path = tmp_path / "merged_results.csv"
+
+    cw.io.save_study_results(results, path)
+    restored = cw.io.load_study_results(path)
+
+    assert restored[("D1", "tube-x", "cortisol")].dtype == "Float64"
+    assert restored[("D1", "tube-x", "lab_available")].dtype == "boolean"
+    assert restored[("D1", "day", "condition")].dtype == "string"
+    simple = cw.io.load_study_results(path, simple=True)
+    assert ("D1", "tube-x", "cortisol") in simple
+    assert simple.attrs["carwatch_display_only"]
+
+
+def test_load_study_results_simple_is_display_only(tmp_path):
     path = tmp_path / "canonical_study_results.csv"
     _canonical_study_results().to_csv(path)
 
@@ -136,8 +164,8 @@ def test_load_study_results_simple_keeps_analysis_and_merge_fields(tmp_path):
             names=["participant", "day", "sample_position"],
         ),
     )
-    merged = cw.merge_saliva(result, saliva, match_on="position")
-    assert merged["cortisol"].tolist() == [1.5, 2.5]
+    with pytest.raises(SchemaError, match="display-only"):
+        cw.merge.merge_saliva(result, saliva, match_on="position")
 
 
 def test_load_study_results_rejects_non_boolean_simple(tmp_path):
@@ -250,7 +278,10 @@ def test_extract_day_summary_from_summary_returns_one_row_per_day(tmp_path):
         "awakening_type",
         "mismatch_summary",
     ]
-    assert day_summary.loc[("02", "D1"), "awakening_type"] == "self-report"
+    assert (
+        day_summary.loc[("02", "D1"), "awakening_type"]
+        == "spontaneous_awakening"
+    )
     assert day_summary.loc[("02", "D1"), "mismatch_summary"] == "B2->B3;B3->B2"
 
 
@@ -265,7 +296,10 @@ def test_extract_awakening_events_from_summary_returns_awakening_fields(tmp_path
         "awakening_time",
         "awakening_type",
     ]
-    assert awakening.loc[("02", "D1"), "awakening_type"] == "self-report"
+    assert (
+        awakening.loc[("02", "D1"), "awakening_type"]
+        == "spontaneous_awakening"
+    )
 
 
 def test_extract_sample_events_from_summary_derives_sample_fields(tmp_path):
@@ -284,7 +318,10 @@ def test_extract_sample_events_from_summary_derives_sample_fields(tmp_path):
     assert samples["sampling_event_recorded"].tolist() == [True, True, True, True]
     assert samples.loc[("02", "D1", "B1"), "time_min"] == pytest.approx(25 / 60)
     assert "barcode" not in samples
-    assert "awakening_time" not in samples
+    assert samples.loc[("02", "D1", "B1"), "awakening_time"] == pd.Timestamp(
+        "2025-05-15 06:13:30", tz="Europe/Berlin"
+    )
+    assert samples.loc[("02", "D1", "B1"), "awakening_type"] == "spontaneous_awakening"
     assert "mismatch_summary" not in samples
 
 

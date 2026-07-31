@@ -359,9 +359,9 @@ def test_metrics_accept_current_merge_output():
     data_dir = Path(__file__).parents[1] / "examples" / "data"
     summary = cw.io.load_study_manager_export(data_dir / "study_results.csv")
     saliva = cw.io.load_saliva(data_dir / "saliva_samples.csv")
-    merged = cw.merge_saliva(summary, saliva)
+    merged = cw.merge.merge_saliva(summary, saliva)
 
-    result = cw.saliva.compute_features(merged)
+    result = cw.saliva.compute_features_from_carwatch(merged)
 
     assert result.index.names == ["participant", "day"]
     assert result.columns.tolist() == [
@@ -370,7 +370,7 @@ def test_metrics_accept_current_merge_output():
         "cortisol_ini_val",
         "cortisol_max_val",
         "cortisol_max_inc",
-        "cortisol_slopeB1B4",
+        "cortisol_slope14",
     ]
 
 

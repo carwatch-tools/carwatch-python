@@ -50,29 +50,32 @@ def _availability_data(tmp_path):
     )
 
 
-def test_merge_saliva_corrects_swaps_from_summary(tmp_path):
-    result = cw.merge_saliva(_study_results(tmp_path), _saliva(tmp_path))
+def _sample_events(results):
+    return cw.logs.extract_sample_events_from_summary(results)
 
-    assert result.index.names == ["participant", "day", "scheduled_sample"]
-    assert result["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
-    assert result["mismatch_corrected"].tolist() == [False, True, True, False]
-    assert result["sampling_event_recorded"].all()
-    assert result["lab_value_available"].all()
-    assert "saliva_sample" not in result
-    assert "barcode" not in result
-    assert "sample_id_source" not in result
-    assert "time_min" in result
+
+def test_merge_saliva_corrects_swaps_from_summary(tmp_path):
+    result = cw.merge.merge_saliva(_study_results(tmp_path), _saliva(tmp_path))
+
+    assert result.index.name == "participant"
+    assert result.columns.names == ["day", "sample", "variable"]
+    samples = _sample_events(result)
+    assert samples["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
+    assert samples["mismatch_corrected"].tolist() == [False, True, True, False]
+    assert samples["sampling_event_recorded"].all()
+    assert samples["lab_value_available"].all()
 
 
 def test_merge_saliva_can_skip_swap_correction(tmp_path):
-    result = cw.merge_saliva(
+    result = cw.merge.merge_saliva(
         _study_results(tmp_path),
         _saliva(tmp_path),
         correct_swaps=False,
     )
 
-    assert result["cortisol"].tolist() == [1.0, 2.0, 3.0, 4.0]
-    assert not result["mismatch_corrected"].any()
+    samples = _sample_events(result)
+    assert samples["cortisol"].tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert not samples["mismatch_corrected"].any()
 
 
 def test_merge_saliva_matches_by_day_and_sample_position(tmp_path):
@@ -89,15 +92,16 @@ def test_merge_saliva_matches_by_day_and_sample_position(tmp_path):
         ),
     )
 
-    result = cw.merge_saliva(
+    result = cw.merge.merge_saliva(
         _study_results(tmp_path),
         saliva,
         match_on="position",
     )
 
-    assert result["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
-    assert result["sample_position"].tolist() == [1, 2, 3, 4]
-    assert result["mismatch_corrected"].tolist() == [False, True, True, False]
+    samples = _sample_events(result)
+    assert samples["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
+    assert samples["sample_position"].tolist() == [1, 2, 3, 4]
+    assert samples["mismatch_corrected"].tolist() == [False, True, True, False]
 
 
 def test_positional_merge_preserves_additional_index_levels(tmp_path):
@@ -114,15 +118,16 @@ def test_positional_merge_preserves_additional_index_levels(tmp_path):
         ),
     )
 
-    result = cw.merge_saliva(
+    result = cw.merge.merge_saliva(
         _study_results(tmp_path),
         saliva,
         match_on="position",
     )
 
-    assert result["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
-    assert result["condition"].tolist() == ["glucose"] * 4
-    assert result.index.names == ["participant", "day", "scheduled_sample"]
+    samples = _sample_events(result)
+    assert samples["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
+    assert result.loc["02", ("D1", "day", "condition")] == "glucose"
+    assert result.index.name == "participant"
 
 
 def test_physical_merge_preserves_additional_index_levels(tmp_path):
@@ -141,10 +146,34 @@ def test_physical_merge_preserves_additional_index_levels(tmp_path):
         ),
     )
 
-    result = cw.merge_saliva(_study_results(tmp_path), saliva)
+    result = cw.merge.merge_saliva(_study_results(tmp_path), saliva)
 
-    assert result["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
-    assert result["condition"].tolist() == ["glucose"] * 4
+    samples = _sample_events(result)
+    assert samples["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
+    assert result.loc["02", ("D1", "day", "condition")] == "glucose"
+
+
+def test_merge_stores_varying_metadata_at_sample_level(tmp_path):
+    saliva = pd.DataFrame(
+        {"cortisol": [1.0, 2.0, 3.0, 4.0]},
+        index=pd.MultiIndex.from_tuples(
+            [
+                ("morning", "B1", "02"),
+                ("morning", "B2", "02"),
+                ("afternoon", "B3", "02"),
+                ("afternoon", "B4", "02"),
+            ],
+            names=["assay_batch", "sample", "participant"],
+        ),
+    )
+
+    result = cw.merge.merge_saliva(
+        _study_results(tmp_path), saliva, correct_swaps=False
+    )
+
+    assert ("D1", "day", "assay_batch") not in result
+    assert result.loc["02", ("D1", "B1", "assay_batch")] == "morning"
+    assert result.loc["02", ("D1", "B3", "assay_batch")] == "afternoon"
 
 
 def test_additional_index_levels_do_not_disambiguate_required_merge_key(tmp_path):
@@ -160,7 +189,7 @@ def test_additional_index_levels_do_not_disambiguate_required_merge_key(tmp_path
     )
 
     with pytest.raises(SchemaError, match="duplicate required merge keys"):
-        cw.merge_saliva(
+        cw.merge.merge_saliva(
             _study_results(tmp_path),
             saliva,
             match_on="position",
@@ -184,14 +213,15 @@ def test_positional_merge_supports_reused_sample_ids_across_days(tmp_path):
         ),
     )
 
-    result = cw.merge_saliva(
+    result = cw.merge.merge_saliva(
         _study_results(tmp_path, content),
         saliva,
         match_on="position",
     )
 
-    assert result["cortisol"].tolist() == [1.0, 2.0, 3.0, 4.0]
-    assert result.index.get_level_values("scheduled_sample").tolist() == [
+    samples = _sample_events(result)
+    assert samples["cortisol"].tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert samples.index.get_level_values("scheduled_sample").tolist() == [
         "S1",
         "S2",
         "S1",
@@ -217,22 +247,23 @@ def test_positional_merge_reports_unknown_recorded_sample_and_falls_back(tmp_pat
     )
 
     with pytest.warns(UserWarning, match="absent from their registration"):
-        result = cw.merge_saliva(
+        result = cw.merge.merge_saliva(
             study_results,
             saliva,
             match_on="position",
         )
 
-    assert result.loc[("02", "D1", "B2"), "cortisol"] == 2.0
-    assert not result.loc[("02", "D1", "B2"), "recorded_sample_in_schedule"]
+    samples = _sample_events(result)
+    assert samples.loc[("02", "D1", "B2"), "cortisol"] == 2.0
+    assert not samples.loc[("02", "D1", "B2"), "recorded_sample_in_schedule"]
 
 
 def test_missing_carwatch_data_ignore_is_default(tmp_path):
     study_results, saliva = _availability_data(tmp_path)
 
-    result = cw.merge_saliva(study_results, saliva)
+    result = cw.merge.merge_saliva(study_results, saliva)
 
-    missing = result.loc[("02", "D1", "B3")]
+    missing = _sample_events(result).loc[("02", "D1", "B3")]
     assert not missing["sampling_event_recorded"]
     assert missing["lab_value_available"]
     assert pd.isna(missing["sampling_time"])
@@ -245,7 +276,7 @@ def test_missing_carwatch_data_raise_reports_positions(tmp_path):
         MergeError,
         match="participant.*02.*day.*D1.*scheduled_sample.*B3",
     ):
-        cw.merge_saliva(
+        cw.merge.merge_saliva(
             study_results,
             saliva,
             missing_carwatch_data="raise",
@@ -256,20 +287,21 @@ def test_missing_carwatch_data_raise_ignores_other_availability_cases(tmp_path):
     study_results, saliva = _availability_data(tmp_path)
     saliva.loc[("02", "B3"), "cortisol"] = pd.NA
 
-    result = cw.merge_saliva(
+    result = cw.merge.merge_saliva(
         study_results,
         saliva,
         missing_carwatch_data="raise",
     )
 
-    assert not result.loc[("02", "D1", "B3"), "sampling_event_recorded"]
-    assert not result.loc[("02", "D1", "B3"), "lab_value_available"]
+    missing = _sample_events(result).loc[("02", "D1", "B3")]
+    assert not missing["sampling_event_recorded"]
+    assert not missing["lab_value_available"]
 
 
 @pytest.mark.parametrize("mode", ["impute", "unknown", None, 1])
 def test_merge_rejects_invalid_missing_carwatch_data(mode, tmp_path):
     with pytest.raises(ValueError, match="missing_carwatch_data"):
-        cw.merge_saliva(
+        cw.merge.merge_saliva(
             _study_results(tmp_path),
             _saliva(tmp_path),
             missing_carwatch_data=mode,
@@ -278,7 +310,7 @@ def test_merge_rejects_invalid_missing_carwatch_data(mode, tmp_path):
 
 def test_merge_rejects_invalid_match_mode(tmp_path):
     with pytest.raises(ValueError, match="match_on"):
-        cw.merge_saliva(
+        cw.merge.merge_saliva(
             _study_results(tmp_path),
             _saliva(tmp_path),
             match_on="unknown",
@@ -290,14 +322,14 @@ def test_merge_saliva_rejects_non_bijective_swaps(tmp_path):
     study_results.loc["02", ("D1", "B2", "recorded_sample")] = "B1"
 
     with pytest.raises(MergeError, match="same physical saliva tube"):
-        cw.merge_saliva(study_results, _saliva(tmp_path))
+        cw.merge.merge_saliva(study_results, _saliva(tmp_path))
 
 
 def test_merge_saliva_rejects_incompatible_schemas(tmp_path):
     with pytest.raises(SchemaError, match="participant"):
-        cw.merge_saliva(pd.DataFrame({"scheduled_sample": ["B1"]}), _saliva(tmp_path))
+        cw.merge.merge_saliva(pd.DataFrame({"scheduled_sample": ["B1"]}), _saliva(tmp_path))
     with pytest.raises(SchemaError, match="index levels"):
-        cw.merge_saliva(_study_results(tmp_path), pd.DataFrame({"cortisol": [1.0]}))
+        cw.merge.merge_saliva(_study_results(tmp_path), pd.DataFrame({"cortisol": [1.0]}))
 
 
 def test_merge_saliva_does_not_mutate_inputs(tmp_path):
@@ -306,10 +338,30 @@ def test_merge_saliva_does_not_mutate_inputs(tmp_path):
     expected_results = study_results.copy(deep=True)
     expected_saliva = saliva.copy(deep=True)
 
-    cw.merge_saliva(study_results, saliva)
+    cw.merge.merge_saliva(study_results, saliva)
 
     assert_frame_equal(study_results, expected_results)
     assert_frame_equal(saliva, expected_saliva)
+
+
+def test_merge_saliva_can_add_a_second_laboratory_variable(tmp_path):
+    study_results = _study_results(tmp_path)
+    cortisol = _saliva(tmp_path)
+    alpha_amylase = cortisol.rename(columns={"cortisol": "alpha_amylase"})
+
+    merged = cw.merge.merge_saliva(study_results, cortisol)
+    result = cw.merge.merge_saliva(merged, alpha_amylase)
+
+    samples = _sample_events(result)
+    assert samples["cortisol"].tolist() == [1.0, 3.0, 2.0, 4.0]
+    assert samples["alpha_amylase"].tolist() == [1.0, 3.0, 2.0, 4.0]
+
+
+def test_merge_saliva_rejects_existing_laboratory_variable(tmp_path):
+    merged = cw.merge.merge_saliva(_study_results(tmp_path), _saliva(tmp_path))
+
+    with pytest.raises(MergeError, match="already contain"):
+        cw.merge.merge_saliva(merged, _saliva(tmp_path))
 
 
 def test_merge_saliva_rejects_non_numeric_measurements(tmp_path):
@@ -318,4 +370,4 @@ def test_merge_saliva_rejects_non_numeric_measurements(tmp_path):
     )
 
     with pytest.raises(SchemaError, match="numeric"):
-        cw.merge_saliva(_study_results(tmp_path), saliva)
+        cw.merge.merge_saliva(_study_results(tmp_path), saliva)

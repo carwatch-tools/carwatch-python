@@ -196,9 +196,11 @@ compliance_summary = cw.summarize_compliance(study_samples)
 fig, ax = cw.plotting.plot_compliance_overview(study_samples)
 fig, ax = cw.plotting.plot_timing_deviation(study_samples)
 ```
-The full registration schedule can optionally be inspected with:
+The cohort-level protocol and, when necessary, the detailed registration
+schedule can optionally be inspected with:
 
 ```python
+protocol = cw.logs.summarize_protocol(raw_logs)
 registration_schedule = (
     cw.logs.extract_registration_schedule_from_raw_logs(raw_logs)
 )

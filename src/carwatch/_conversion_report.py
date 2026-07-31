@@ -6,7 +6,7 @@ import hashlib
 import json
 import warnings
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
@@ -137,7 +137,6 @@ class ConversionReport:
     drop_days: set[tuple[str, str]] = field(default_factory=set)
     drop_samples: set[tuple[str, str, str]] = field(default_factory=set)
     collection_date_changes: dict[tuple[str, str], str] = field(default_factory=dict)
-    protocol: list[dict[str, Any]] = field(default_factory=list)
     issues: list[dict[str, Any]] = field(default_factory=list)
     _issue_occurrences: Counter[str] = field(default_factory=Counter)
     _encountered_decisions: set[str] = field(default_factory=set)
@@ -270,10 +269,6 @@ class ConversionReport:
         )
         return decision
 
-    def set_protocol(self, entries: Sequence[Mapping[str, Any]]) -> None:
-        """Set the ordered canonical protocol."""
-        self.protocol = _json_safe(list(entries))
-
     def validate_decisions_encountered(self) -> None:
         """Reject decisions that do not belong to the current raw logs."""
         stale = sorted(
@@ -323,7 +318,6 @@ class ConversionReport:
                 "recorded_sample_event_count": int(recorded_sample_event_count),
                 "issue_count": len(self.issues),
             },
-            "protocol": _json_safe(self.protocol),
             "issues": self.issue_frame(),
         }
 

@@ -96,15 +96,6 @@ def build_registration_model(
         errors=errors,
         report=report,
     )
-    if report is not None:
-        report.set_protocol(
-            _protocol_report_entries(
-                protocol,
-                order_source=(
-                    "manifest" if protocol_manifest is not None else "cohort_inference"
-                ),
-            )
-        )
     slot_by_config = {config: slot for slot, config in enumerate(protocol, start=1)}
     unresolved_observed_registrations = _validate_registration_order(
         registrations,
@@ -915,9 +906,9 @@ def _protocol_report_entries(
                     for registration_day in range(1, config.study_days + 1)
                 ],
                 "study_days": config.study_days,
-                "saliva_ids": config.saliva_ids,
-                "saliva_times": config.saliva_times,
-                "saliva_absolute_times": config.saliva_absolute_times,
+                "saliva_ids": list(config.saliva_ids),
+                "saliva_times": list(config.saliva_times),
+                "saliva_absolute_times": list(config.saliva_absolute_times),
                 "check_duplicates": config.check_duplicates,
                 "has_evening_salivette": config.has_evening_salivette,
                 "order_source": order_source,

@@ -1668,6 +1668,7 @@ def test_conversion_report_is_optional_tabular_and_deterministic(tmp_path):
 
     assert isinstance(default_result, pd.DataFrame)
     assert_frame_equal(result, default_result)
+    assert set(report) == {"summary", "issues"}
     assert {key: value for key, value in report.items() if key != "issues"} == {
         key: value for key, value in repeated_report.items() if key != "issues"
     }
@@ -1699,7 +1700,8 @@ def test_conversion_report_is_optional_tabular_and_deterministic(tmp_path):
         "user_decision",
         "user_decision_value",
     ]
-    assert report["protocol"] == [
+    protocol = cw.logs.summarize_protocol(raw_logs)
+    assert protocol.to_dict(orient="records") == [
         {
             "registration": 1,
             "study_name": None,
@@ -1985,7 +1987,12 @@ def test_conversion_report_records_missing_manifest_registration(tmp_path):
             create_report=True,
         )
 
-    assert report["protocol"][1]["order_source"] == "manifest"
+    protocol = cw.logs.summarize_protocol(
+        cw.io.load_raw_logs(path),
+        protocol_manifest=[first_config, second_config],
+        errors="warn",
+    )
+    assert protocol.loc[1, "order_source"] == "manifest"
     issue = (
         report["issues"]
         .loc[_issue_mask(report["issues"], "manifest_registration_missing")]

@@ -38,6 +38,7 @@ __all__ = [
     "extract_awakening_events_from_raw_logs",
     "extract_awakening_events_from_summary",
     "extract_registration_schedule_from_raw_logs",
+    "summarize_protocol",
     "convert_raw_logs_to_study_manager_summary",
     "load_conversion_issue_report",
     "extract_day_summary_from_summary",
@@ -279,9 +280,6 @@ def convert_raw_logs_to_study_manager_summary(
 
     - ``summary``: input/output counts, canonical day count, expected sampling
       positions, recorded sample events, and issue count;
-    - ``protocol``: ordered registrations with ``study_name``, canonical days,
-      schedule fields, and whether order came from cohort inference or a
-      manifest;
     - ``issues``: a resolution-priority dataframe with the non-unique
       ``participant``/``code`` index. Context columns identify registration,
       registration day, canonical day, sample position, and sample ID.
@@ -509,6 +507,69 @@ def extract_registration_schedule_from_raw_logs(
         errors=errors,
     )
     return model.schedule.copy()
+
+
+def summarize_protocol(
+    raw_logs: pd.DataFrame,
+    *,
+    protocol_manifest: Sequence[Mapping] | None = None,
+    errors: str = "raise",
+) -> pd.DataFrame:
+    """Summarize the cohort's canonical registration protocol.
+
+    Use this optional overview to inspect the configuration inferred from raw
+    CARWatch logs or imposed through ``protocol_manifest``. It contains one row
+    per canonical registration, unlike
+    :func:`extract_registration_schedule_from_raw_logs`, which contains one row
+    per participant, canonical day, and expected sample position.
+
+    Parameters
+    ----------
+    raw_logs
+        Event dataframe returned by :func:`carwatch.io.load_raw_logs`.
+    protocol_manifest
+        Optional ordered registration configurations. Supply it when protocol
+        order is ambiguous or an entirely missing registration must retain its
+        canonical position.
+    errors
+        ``"raise"`` rejects reconstruction anomalies. ``"warn"`` retains the
+        usable protocol and emits warnings.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per canonical registration, ordered by ``registration``. It
+        contains ``study_name``, ``canonical_days`` (a list of registration-day
+        and canonical-day mappings), ``study_days``, ordered ``saliva_ids``,
+        timing configuration, duplicate-check settings, and ``order_source``
+        (``"cohort_inference"`` or ``"manifest"``). Sample identifiers remain
+        opaque and are never interpreted.
+
+    Notes
+    -----
+    This function replaces the former ``conversion_report["protocol"]`` field.
+    It is not required for conversion; call it when the cohort-level protocol
+    itself needs to be reviewed. Use
+    :func:`extract_registration_schedule_from_raw_logs` for participant-specific
+    registration timestamps and source provenance.
+
+    """
+    from carwatch._registrations import _protocol_report_entries
+
+    frame = _normalize_raw_logs(raw_logs)
+    model = build_registration_model(
+        frame,
+        protocol_manifest=protocol_manifest,
+        errors=errors,
+    )
+    return pd.DataFrame(
+        _protocol_report_entries(
+            model.protocol,
+            order_source=(
+                "manifest" if protocol_manifest is not None else "cohort_inference"
+            ),
+        )
+    )
 
 
 def _registration_summary(

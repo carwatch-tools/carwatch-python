@@ -11,6 +11,7 @@ Raw-log processing
     drop_non_compliant_samples
     summarize_compliance
     load_conversion_issue_report
+    summarize_protocol
     extract_registration_schedule_from_raw_logs
     extract_sample_events_from_summary
     extract_day_summary_from_summary

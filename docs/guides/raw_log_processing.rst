@@ -194,3 +194,6 @@ Use :func:`carwatch.logs.extract_registration_schedule_from_raw_logs` only when
 detailed registration timestamps, source provenance, or manifest-defined
 missing registrations require a separate audit. The converter reconstructs the
 same schedule internally.
+
+Use :func:`carwatch.logs.summarize_protocol` when only the cohort-level ordered
+registration configurations need to be reviewed.

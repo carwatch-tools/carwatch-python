@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from numbers import Real
 
 import pandas as pd
 
-__all__ = ["SamplingComplianceChecker", "drop_non_compliant_samples"]
+__all__ = [
+    "SamplingComplianceChecker",
+    "drop_non_compliant_samples",
+    "summarize_compliance",
+]
 
 
 @dataclass(frozen=True)
@@ -320,6 +325,125 @@ def drop_non_compliant_samples(
                 dtype=bool,
             )
     return data.loc[~remove].copy()
+
+
+def summarize_compliance(
+    data: pd.DataFrame,
+    *,
+    group_by: str | Sequence[str] | None = ("sample_position",),
+) -> pd.DataFrame:
+    """Summarize sampling compliance for quality control and reporting.
+
+    Use this function with the long sample table returned by
+    :func:`carwatch.logs.extract_sample_events_from_summary` or
+    :func:`carwatch.merge_saliva`. It counts assessed compliant and
+    non-compliant samples separately from samples whose timing was not
+    assessed. The resulting table is also the basis of
+    :func:`carwatch.plotting.plot_compliance_overview`.
+
+    Parameters
+    ----------
+    data
+        Long CARWatch sample dataframe containing ``sample_compliant``. When
+        available, ``compliance_checked`` and ``sampling_time`` distinguish
+        unassessed and missing samples.
+    group_by
+        Column or index-level name(s) used to group the summary. The default
+        creates one row per registered ``sample_position``. Set to ``"day"``
+        for a day-level overview, provide multiple names such as
+        ``["day", "sample_position"]``, or set to ``None`` for one cohort
+        total. Fields may be normal columns or named index levels.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per requested group, with ``total_samples``,
+        ``assessed_samples``, ``compliant_samples``,
+        ``non_compliant_samples``, ``unassessed_samples``,
+        ``missing_sampling_time``, and ``compliance_rate``. The rate is the
+        proportion compliant among assessed samples and is missing when no
+        sample in a group was assessed.
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is not a dataframe or ``group_by`` is invalid.
+    ValueError
+        If compliance columns or requested grouping fields are missing or
+        contain invalid boolean values.
+
+    """
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError("'data' must be a pandas DataFrame.")
+    if isinstance(data.columns, pd.MultiIndex):
+        raise ValueError(
+            "'summarize_compliance' expects a long sample dataframe. First use "
+            "'extract_sample_events_from_summary' or 'merge_saliva'."
+        )
+    if "sample_compliant" not in data:
+        raise ValueError("Sample dataframe requires a 'sample_compliant' column.")
+    groups = _normalize_group_by(group_by)
+    frame = pd.DataFrame(index=range(len(data)))
+    for field in groups:
+        frame[field] = _get_field_values(data, field).to_numpy()
+
+    compliant = _as_boolean_flags(data["sample_compliant"], "sample_compliant")
+    if "compliance_checked" in data:
+        checked = _as_boolean_flags(data["compliance_checked"], "compliance_checked")
+    else:
+        checked = compliant.notna().astype("boolean")
+
+    assessed = checked.fillna(False).to_numpy(dtype=bool)
+    compliant_values = compliant.eq(True).fillna(False).to_numpy(dtype=bool)
+    non_compliant_values = compliant.eq(False).fillna(False).to_numpy(dtype=bool)
+    frame["assessed_samples"] = assessed
+    frame["unassessed_samples"] = ~frame["assessed_samples"]
+    frame["compliant_samples"] = assessed & compliant_values
+    frame["non_compliant_samples"] = assessed & non_compliant_values
+    if "sampling_time" in data:
+        frame["missing_sampling_time"] = pd.isna(data["sampling_time"]).to_numpy()
+    else:
+        frame["missing_sampling_time"] = False
+
+    metric_columns = [
+        "assessed_samples",
+        "compliant_samples",
+        "non_compliant_samples",
+        "unassessed_samples",
+        "missing_sampling_time",
+    ]
+    if groups:
+        grouped = frame.groupby(groups, sort=True, dropna=False)
+        result = grouped[metric_columns].sum().astype(int)
+        result.insert(0, "total_samples", grouped.size().astype(int))
+    else:
+        result = pd.DataFrame(
+            {
+                "total_samples": [len(frame)],
+                **{column: [int(frame[column].sum())] for column in metric_columns},
+            },
+            index=pd.Index(["all_samples"], name="group"),
+        )
+    result["compliance_rate"] = result["compliant_samples"].div(
+        result["assessed_samples"].replace(0, pd.NA)
+    )
+    return result
+
+
+def _normalize_group_by(group_by: str | Sequence[str] | None) -> list[str]:
+    if group_by is None:
+        return []
+    if isinstance(group_by, str):
+        groups = [group_by]
+    elif isinstance(group_by, Sequence):
+        groups = list(group_by)
+    else:
+        raise TypeError("'group_by' must be a string, sequence of strings, or None.")
+    if not groups or any(not isinstance(field, str) or not field for field in groups):
+        raise ValueError("'group_by' must contain one or more non-empty strings.")
+    if len(set(groups)) != len(groups):
+        raise ValueError("'group_by' must not contain duplicate fields.")
+    return groups
 
 
 def _get_field_values(data: pd.DataFrame, field: str) -> pd.Series:

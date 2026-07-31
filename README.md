@@ -179,6 +179,22 @@ sample-level compliance, and mismatch indicators.
 sample failed, which protects downstream curve-level features. Pass
 `drop_entire_day=False` to remove only the failed sample rows, or
 `drop_unassessed=True` to also remove days or samples without an assessment.
+
+Visual inspection uses the same final long tables. The timeline is most useful
+when reviewing an individual record; the other plots provide cohort-level
+quality control and cortisol-response checks:
+
+```python
+fig, ax = cw.plotting.plot_sampling_timeline(
+    study_samples,
+    participant="vp01",
+    day="D1",
+)
+
+compliance_summary = cw.summarize_compliance(study_samples)
+fig, ax = cw.plotting.plot_compliance_overview(study_samples)
+fig, ax = cw.plotting.plot_timing_deviation(study_samples)
+```
 The full registration schedule can optionally be inspected with:
 
 ```python
@@ -262,6 +278,12 @@ merged_samples = cw.merge_saliva(
 The result retains expected sampling positions, CARWatch timing information,
 laboratory values, and explicit flags for recorded events, available laboratory
 values, and corrected tube swaps.
+
+Plot the aligned cortisol response using actual CARWatch sampling times:
+
+```python
+fig, ax = cw.plotting.plot_saliva_curve(merged_samples, value="cortisol")
+```
 
 ### 8. Compute saliva response features
 

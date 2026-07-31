@@ -9,6 +9,7 @@ Raw-log processing
     convert_raw_logs_to_study_manager_summary
     SamplingComplianceChecker
     drop_non_compliant_samples
+    summarize_compliance
     load_conversion_issue_report
     extract_registration_schedule_from_raw_logs
     extract_sample_events_from_summary

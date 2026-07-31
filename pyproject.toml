@@ -7,9 +7,12 @@ authors = [
 ]
 requires-python = ">=3.10,<4.0"
 dependencies = [
+    "matplotlib>=3.10,<4",
     "numpy>=1.26,<3",
     "pandas>=2,<3",
+    "pingouin>=0.5,<1",
     "scipy>=1,<2",
+    "seaborn>=0.13,<1",
 ]
 license = "MIT"
 readme = "README.md"
@@ -51,7 +54,6 @@ remove_jupyter = { cmd = "jupyter kernelspec uninstall carwatch", help = "Remove
 [dependency-groups]
 dev = [
     "ipykernel>=6,<7",
-    "matplotlib>=3.10.9",
     "memory-profiler>=0.61.0",
     "nbconvert>=7,<8",
     "numpydoc>=1.10.0",

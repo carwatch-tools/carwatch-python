@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A descriptive ``drop_non_compliant_samples`` helper for removing affected
   participant-days by default, or individual failed samples when requested,
   from extracted or saliva-merged long data.
+- Compliance summaries and visual quality-control plots for timelines,
+  compliance proportions, and sampling-time deviations, plus CARWatch-aligned
+  saliva-response curves with bootstrap confidence bands.
 
 ### Changed
 

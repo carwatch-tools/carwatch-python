@@ -4,15 +4,29 @@ import carwatch as cw
 import pandas as pd
 
 
+_DIURNAL_CONFIG = {
+    "study_name": "Diurnal four-day example",
+    "saliva_distances": [0, 15, 15, 15],
+    "saliva_alarm_times": ["12:00", "17:00"],
+    "has_evening_sample": True,
+    "registrations": [
+        {
+            "study_name": "Study1",
+            "study_days": 4,
+            "registration_date": "2026-02-01",
+        }
+    ],
+}
+
+
 def test_generate_synthetic_study_is_loadable_and_patchable(tmp_path):
-    paths = cw.example_data.generate_synthetic_studies(
-        tmp_path,
+    root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "diurnal_4day_mixed",
         n_participants=2,
-        studies=["diurnal_4day_mixed"],
+        study_config=_DIURNAL_CONFIG,
         create_cortisol_data=True,
     )
 
-    root = paths["diurnal_4day_mixed"]
     participant_folders = {
         path.name: path for path in sorted((root / "logs").iterdir())
     }
@@ -60,34 +74,104 @@ def test_generate_synthetic_study_is_loadable_and_patchable(tmp_path):
 
 
 def test_generated_car_cortisol_has_a_morning_rise(tmp_path):
-    paths = cw.example_data.generate_synthetic_studies(
-        tmp_path,
+    root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "car_4day_relative",
         n_participants=1,
-        studies=["car_4day_relative"],
         create_cortisol_data=True,
         validate=False,
     )
 
-    cortisol = pd.read_csv(paths["car_4day_relative"] / "cortisol.csv")
+    cortisol = pd.read_csv(root / "cortisol.csv")
     mean_profile = cortisol.groupby("sample_position", sort=True)["cortisol"].mean()
     assert mean_profile.loc[3] > mean_profile.loc[2] > mean_profile.loc[1]
     assert mean_profile.loc[4] < mean_profile.loc[3]
 
 
-def test_generate_synthetic_studies_requires_explicit_overwrite(tmp_path):
-    cw.example_data.generate_synthetic_studies(
-        tmp_path,
+def test_generate_synthetic_study_requires_explicit_overwrite(tmp_path):
+    root = tmp_path / "study"
+    cw.example_data.generate_synthetic_study_data(
+        root,
         n_participants=1,
-        studies=["car_4day_relative"],
     )
 
     try:
-        cw.example_data.generate_synthetic_studies(
-            tmp_path,
+        cw.example_data.generate_synthetic_study_data(
+            root,
             n_participants=1,
-            studies=["car_4day_relative"],
         )
     except FileExistsError:
         pass
     else:
         raise AssertionError("Existing generated data must require overwrite=True.")
+
+
+def test_defaults_match_study_manager_conventions(tmp_path):
+    root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "defaults", n_participants=1, validate=False
+    )
+    folders = {path.name: path for path in (root / "logs").iterdir()}
+    raw_logs = cw.io.load_raw_logs_from_participant_folders(folders)
+    schedule = cw.logs.extract_registration_schedule_from_raw_logs(raw_logs)
+
+    assert schedule["participant"].unique().tolist() == ["VP_01"]
+    assert schedule["study_name"].unique().tolist() == ["Study1"]
+    assert schedule["sample_id"].unique().tolist() == ["S1", "S2", "S3", "S4"]
+    assert schedule["day"].unique().tolist() == ["D1", "D2", "D3", "D4"]
+
+
+def test_qr_style_configuration_aliases_and_registration_ids(tmp_path):
+    root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "qr",
+        n_participants=1,
+        validate=False,
+        study_config={
+            "N": "QR example",
+            "SS": "T0",
+            "T": [0, 30],
+            "A": [1200],
+            "E": 1,
+            "FD": 0,
+            "FM": 1,
+            "registrations": [
+                {
+                    "N": "Study1",
+                    "D": 1,
+                    "registration_date": "2026-05-01",
+                    "saliva_ids": ["baseline", "rise", "noon"],
+                },
+                {
+                    "N": "Study2",
+                    "D": 1,
+                    "registration_date": "2026-05-08",
+                    "saliva_ids": ["tube-x", "tube-y", "tube-z"],
+                },
+            ],
+        },
+    )
+    folders = {path.name: path for path in (root / "logs").iterdir()}
+    schedule = cw.logs.extract_registration_schedule_from_raw_logs(
+        cw.io.load_raw_logs_from_participant_folders(folders)
+    )
+    assert schedule["study_name"].unique().tolist() == ["Study1", "Study2"]
+    assert schedule.groupby("registration")["sample_id"].apply(list).tolist() == [
+        ["baseline", "rise", "noon"],
+        ["tube-x", "tube-y", "tube-z"],
+    ]
+
+
+def test_decoded_study_manager_qr_configuration_is_accepted(tmp_path):
+    root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "qr_payload",
+        validate=False,
+        study_config=(
+            "CARWATCH;N:QRExample;D:2;NP:1;SS:S1;T:0,30,15,15;A:;"
+            "E:0;FD:1;FM:0;V:1.0.0"
+        ),
+    )
+    folders = {path.name: path for path in (root / "logs").iterdir()}
+    schedule = cw.logs.extract_registration_schedule_from_raw_logs(
+        cw.io.load_raw_logs_from_participant_folders(folders)
+    )
+    assert schedule["participant"].unique().tolist() == ["VP_01"]
+    assert schedule["study_name"].unique().tolist() == ["Study1"]
+    assert schedule["day"].unique().tolist() == ["D1", "D2"]

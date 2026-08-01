@@ -11,13 +11,11 @@ from carwatch._conversion_report import ConversionReport
 
 
 def _editor_data(tmp_path):
-    paths = cw.example_data.generate_synthetic_studies(
-        tmp_path,
+    root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "study",
         n_participants=1,
-        studies=["car_4day_relative"],
         validate=False,
     )
-    root = paths["car_4day_relative"]
     folders = {path.name: path for path in (root / "logs").iterdir()}
     raw_logs = cw.io.load_raw_logs_from_participant_folders(folders)
     with warnings.catch_warnings():

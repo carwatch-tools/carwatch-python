@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 import shutil
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 import warnings
 
 import numpy as np
@@ -21,7 +21,7 @@ import pandas as pd
 
 from carwatch import io, logs, merge, saliva
 
-__all__ = ["generate_synthetic_studies"]
+__all__ = ["generate_synthetic_study_data"]
 
 _TIMEZONE = "Europe/Berlin"
 
@@ -34,17 +34,25 @@ class _Registration:
     study_days: int
     registration_date: str
     collection_dates: tuple[str, ...]
+    saliva_ids: tuple[str, ...] | None = None
+    condition: str | None = None
 
 
 @dataclass(frozen=True)
 class _SyntheticStudy:
     """Configuration for one generated example study."""
 
-    directory_name: str
+    study_name: str
     filename_token: str
     description: str
+    participant_prefix: str
+    sample_prefix: str
+    start_sample_from_zero: bool
     relative_intervals: tuple[int, ...]
     absolute_times: tuple[str, ...]
+    has_evening_sample: bool
+    check_duplicates: bool
+    enable_manual_scan: bool
     registrations: tuple[_Registration, ...]
     seed: int
 
@@ -57,112 +65,26 @@ class _SyntheticStudy:
         return sum(registration.study_days for registration in self.registrations)
 
 
-_STUDIES = (
-    _SyntheticStudy(
-        directory_name="car_4day_relative",
-        filename_token="synthetic-car-4day",
-        description="Four consecutive awakening-relative CAR days in one registration.",
-        relative_intervals=(0, 30, 15, 15),
-        absolute_times=(),
-        registrations=(
-            _Registration(
-                study_name="Synthetic CAR four-day protocol",
-                study_days=4,
-                registration_date="2026-01-04",
-                collection_dates=(
-                    "2026-01-05",
-                    "2026-01-06",
-                    "2026-01-07",
-                    "2026-01-08",
-                ),
-            ),
-        ),
-        seed=20260101,
-    ),
-    _SyntheticStudy(
-        directory_name="diurnal_4day_mixed",
-        filename_token="synthetic-diurnal-4day",
-        description=(
-            "Four consecutive diurnal-profile days with morning-relative and "
-            "fixed-time samples."
-        ),
-        relative_intervals=(0, 15, 15, 15),
-        absolute_times=("12:00", "17:00"),
-        registrations=(
-            _Registration(
-                study_name="Synthetic diurnal four-day protocol",
-                study_days=4,
-                registration_date="2026-02-01",
-                collection_dates=(
-                    "2026-02-02",
-                    "2026-02-03",
-                    "2026-02-04",
-                    "2026-02-05",
-                ),
-            ),
-        ),
-        seed=20260201,
-    ),
-    _SyntheticStudy(
-        directory_name="car_2week_conditions",
-        filename_token="synthetic-car-2week",
-        description=(
-            "Two two-day CAR registrations in separate weeks with "
-            "cohort-consistent condition order."
-        ),
-        relative_intervals=(0, 30, 15, 15),
-        absolute_times=(),
-        registrations=(
-            _Registration(
-                study_name="Synthetic CAR condition: control",
-                study_days=2,
-                registration_date="2026-03-01",
-                collection_dates=("2026-03-02", "2026-03-03"),
-            ),
-            _Registration(
-                study_name="Synthetic CAR condition: challenge",
-                study_days=2,
-                registration_date="2026-03-08",
-                collection_dates=("2026-03-09", "2026-03-10"),
-            ),
-        ),
-        seed=20260301,
-    ),
-    _SyntheticStudy(
-        directory_name="diurnal_4week_mixed",
-        filename_token="synthetic-diurnal-4week",
-        description="Four one-day diurnal registrations over four weeks.",
-        relative_intervals=(0, 15, 15, 15),
-        absolute_times=("12:00", "17:00"),
-        registrations=(
-            _Registration("Synthetic diurnal week 1", 1, "2026-04-05", ("2026-04-06",)),
-            _Registration("Synthetic diurnal week 2", 1, "2026-04-12", ("2026-04-13",)),
-            _Registration("Synthetic diurnal week 3", 1, "2026-04-19", ("2026-04-20",)),
-            _Registration("Synthetic diurnal week 4", 1, "2026-04-26", ("2026-04-27",)),
-        ),
-        seed=20260401,
-    ),
-)
-
-
-def generate_synthetic_studies(
+def generate_synthetic_study_data(
     output_dir: str | Path,
     *,
-    n_participants: int = 80,
-    studies: Sequence[str] | None = None,
+    study_config: Mapping[str, Any] | str | None = None,
+    n_participants: int | None = None,
     create_cortisol_data: bool = False,
     overwrite: bool = False,
     validate: bool = True,
-) -> dict[str, Path]:
-    """Generate realistic CARWatch raw-log studies in a local directory.
+) -> Path:
+    """Generate one deterministic CARWatch study in a local directory.
 
-    Four deterministic study designs are available: one four-day relative CAR
-    registration, one four-day mixed relative/absolute diurnal registration,
-    two two-day CAR registrations in separate weeks, and four one-day mixed
-    diurnal registrations in separate weeks. By default each study contains
-    80 participants named ``vp01`` through ``vp80``.
+    ``study_config`` mirrors the configuration encoded by Study Manager QR
+    codes. It describes one protocol, which can contain one or more
+    registrations. A registration is the configuration recorded when the app
+    is set up; it is not itself a study day. Generated participants are named
+    ``VP_01`` through ``VP_80`` by default, tubes ``S1``, ``S2``, and so on,
+    canonical conversion days ``D1``, ``D2``, and so on, and registrations
+    ``Study1``, ``Study2``, and so on.
 
-    Every study directory contains ``logs/<participant>`` folders with one
+    The output directory contains ``logs/<participant>`` folders with one
     valid CARWatch CSV per app day, including registration-only days,
     ``manual_diary.csv``, ``issue_decisions.csv``, and a local README. The
     data include exactly 90% compliant expected samples after second-pass
@@ -172,15 +94,38 @@ def generate_synthetic_studies(
     Parameters
     ----------
     output_dir
-        Parent directory in which named study directories are created. Use an
-        ignored local path such as ``"playground/data/synthetic_studies"``.
+        Directory for this generated study. Use an ignored local path such as
+        ``"playground/data/example_studies/car_4day_relative"``.
+    study_config
+        Optional Study Manager-style configuration dictionary, or a decoded QR
+        payload beginning with ``"CARWATCH;"``. Snake-case keys and the
+        corresponding Study Manager camelCase/QR aliases are accepted:
+
+        ``study_name`` (``studyName``/``N``), ``study_days`` (``numDays``/``D``),
+        ``num_participants`` (``numParticipants``/``NP``),
+        ``participant_prefix`` (``participantPrefix``), ``sample_prefix``,
+        ``start_sample_from_zero`` (``startSampleFromZero``/``SS``),
+        ``saliva_distances`` (``salivaDistances``/``saliva_times``/``T``),
+        ``saliva_alarm_times`` (``salivaAlarmTimes``/``saliva_absolute_times``/``A``),
+        ``has_evening_sample`` (``hasEveningSample``/``E``),
+        ``check_duplicates`` (``checkDuplicates``/``FD``), and
+        ``enable_manual_scan`` (``enableManualScan``/``FM``).
+
+        ``registrations`` optionally supplies a list of dictionaries with
+        ``study_name``, ``study_days``, ``registration_date``, optional
+        ``collection_dates``, optional ordered ``saliva_ids``, and optional
+        ``condition``. Missing dates are generated as consecutive dates after
+        ``registration_date``. When registrations are omitted, one ``Study1``
+        registration is generated. Explicit ``saliva_ids`` remain opaque;
+        their text is never interpreted structurally.
+
+        The default is a four-day CAR study with ``[0, 30, 15, 15]`` minute
+        intervals. The values correspond to QR-code configuration fields, not
+        to raw event field names.
     n_participants
-        Number of participants per generated study. The default is 80. Smaller
+        Number of participants. Overrides ``num_participants`` in
+        ``study_config``. If neither is supplied, the default is 80. Smaller
         values are useful in unit tests and continuous integration.
-    studies
-        Optional names selecting a subset of ``"car_4day_relative"``,
-        ``"diurnal_4day_mixed"``, ``"car_2week_conditions"``, and
-        ``"diurnal_4week_mixed"``. The default generates all four.
     create_cortisol_data
         Also create ``cortisol.csv`` with one positional cortisol measurement
         per participant, canonical day, and sample position. CAR studies have
@@ -189,8 +134,7 @@ def generate_synthetic_studies(
         day-level ``condition`` field and is ready for
         :func:`carwatch.merge.merge_saliva` with ``match_on="position"``.
     overwrite
-        Replace an existing selected study directory. Existing unselected
-        directories are never changed.
+        Replace ``output_dir`` when it already exists.
     validate
         Run the complete first- and second-pass conversion checks after
         generation. Disable only when data generation speed matters more than
@@ -198,13 +142,13 @@ def generate_synthetic_studies(
 
     Returns
     -------
-    dict[str, pathlib.Path]
-        Mapping from each generated study name to its directory.
+    pathlib.Path
+        The generated study directory.
 
     Raises
     ------
     ValueError
-        If no participants or no valid study names are supplied.
+        If the participant count or study configuration is invalid.
     FileExistsError
         If a selected output directory exists and ``overwrite=False``.
     RuntimeError
@@ -213,19 +157,29 @@ def generate_synthetic_studies(
 
     Examples
     --------
-    Create all default notebook datasets locally:
+    Create a four-day CAR study:
 
     >>> import carwatch as cw
-    >>> paths = cw.example_data.generate_synthetic_studies(
-    ...     "playground/data/synthetic_studies",
+    >>> root = cw.example_data.generate_synthetic_study_data(
+    ...     "playground/data/example_studies/car_4day_relative",
     ...     create_cortisol_data=True,
     ...     overwrite=True,
     ... )
 
-    Generate a compact CI fixture:
+    Create two two-day registrations with a condition label:
 
-    >>> paths = cw.example_data.generate_synthetic_studies(
-    ...     tmp_path, n_participants=2, studies=["car_4day_relative"]
+    >>> root = cw.example_data.generate_synthetic_study_data(
+    ...     tmp_path / "two_weeks",
+    ...     n_participants=2,
+    ...     study_config={
+    ...         "saliva_distances": [0, 30, 15, 15],
+    ...         "registrations": [
+    ...             {"study_name": "Study1", "study_days": 2,
+    ...              "registration_date": "2026-03-01", "condition": "control"},
+    ...             {"study_name": "Study2", "study_days": 2,
+    ...              "registration_date": "2026-03-08", "condition": "challenge"},
+    ...         ],
+    ...     },
     ... )
 
     Notes
@@ -236,63 +190,389 @@ def generate_synthetic_studies(
     to determine day or sample position.
 
     """
-    participants = _participants(n_participants)
-    selected = _select_studies(studies)
+    study, participant_count = _parse_study_config(study_config, n_participants)
+    participants = _participants(participant_count, prefix=study.participant_prefix)
     if not isinstance(create_cortisol_data, bool):
         raise TypeError("'create_cortisol_data' must be a boolean.")
     if not isinstance(overwrite, bool):
         raise TypeError("'overwrite' must be a boolean.")
     if not isinstance(validate, bool):
         raise TypeError("'validate' must be a boolean.")
-    root = Path(output_dir)
-    paths: dict[str, Path] = {}
-    for study in selected:
-        study_root = root / study.directory_name
-        if study_root.exists():
-            if not overwrite:
-                raise FileExistsError(
-                    "Synthetic study directory already exists; pass "
-                    f"overwrite=True to replace it: {study_root}"
-                )
-            shutil.rmtree(study_root)
-        _write_study(
-            study,
-            study_root,
-            participants,
-            create_cortisol_data=create_cortisol_data,
-            validate=validate,
-        )
-        paths[study.directory_name] = study_root
-    return paths
+    study_root = Path(output_dir)
+    if study_root.exists():
+        if not overwrite:
+            raise FileExistsError(
+                "Synthetic study directory already exists; pass "
+                f"overwrite=True to replace it: {study_root}"
+            )
+        shutil.rmtree(study_root)
+    _write_study(
+        study,
+        study_root,
+        participants,
+        create_cortisol_data=create_cortisol_data,
+        validate=validate,
+    )
+    return study_root
 
 
-def _participants(n_participants: int) -> tuple[str, ...]:
+def _participants(n_participants: int, *, prefix: str) -> tuple[str, ...]:
     if isinstance(n_participants, bool) or not isinstance(n_participants, int):
         raise TypeError("'n_participants' must be an integer.")
     if n_participants < 1:
         raise ValueError("'n_participants' must be at least 1.")
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError("'participant_prefix' must be a non-empty string.")
     width = max(2, len(str(n_participants)))
-    return tuple(f"vp{number:0{width}d}" for number in range(1, n_participants + 1))
+    return tuple(f"{prefix}{number:0{width}d}" for number in range(1, n_participants + 1))
 
 
-def _select_studies(studies: Sequence[str] | None) -> tuple[_SyntheticStudy, ...]:
-    available = {study.directory_name: study for study in _STUDIES}
-    if studies is None:
-        return _STUDIES
-    if isinstance(studies, str):
-        raise TypeError("'studies' must be a sequence of study names, not a string.")
-    selected_names = list(studies)
-    if not selected_names:
-        raise ValueError("'studies' must contain at least one study name.")
-    unknown = sorted(set(selected_names).difference(available))
-    if unknown:
+def _config_value(
+    config: Mapping[str, Any],
+    *names: str,
+    default: Any = None,
+) -> Any:
+    """Return one configuration value while rejecting ambiguous aliases."""
+    supplied = [(name, config[name]) for name in names if name in config]
+    if not supplied:
+        return default
+    values = {repr(value) for _, value in supplied}
+    if len(values) != 1:
         raise ValueError(
-            f"Unknown synthetic study names: {unknown}; available names are "
-            f"{sorted(available)}."
+            "Conflicting study configuration aliases: "
+            + ", ".join(f"{name}={value!r}" for name, value in supplied)
+            + "."
         )
-    if len(set(selected_names)) != len(selected_names):
-        raise ValueError("'studies' must not contain duplicate names.")
-    return tuple(available[name] for name in selected_names)
+    return supplied[0][1]
+
+
+def _parse_study_config(
+    study_config: Mapping[str, Any] | str | None,
+    n_participants: int | None,
+) -> tuple[_SyntheticStudy, int]:
+    """Normalize the public Study Manager-style configuration."""
+    if study_config is None:
+        config: Mapping[str, Any] = {}
+    elif isinstance(study_config, Mapping):
+        config = study_config
+    elif isinstance(study_config, str):
+        config = _decode_qr_config(study_config)
+    else:
+        raise TypeError("'study_config' must be a mapping or None.")
+
+    study_name = _as_non_empty_string(
+        _config_value(config, "study_name", "studyName", "N", default="SyntheticStudy"),
+        "study_name",
+    )
+    participant_prefix = _as_non_empty_string(
+        _config_value(
+            config, "participant_prefix", "participantPrefix", default="VP_"
+        ),
+        "participant_prefix",
+    )
+    sample_prefix = _as_non_empty_string(
+        _config_value(config, "sample_prefix", "samplePrefix", default="S"),
+        "sample_prefix",
+    )
+    start_sample = _config_value(config, "start_sample_from_zero", "startSampleFromZero")
+    qr_start_sample = _config_value(config, "SS")
+    if qr_start_sample is not None:
+        qr_prefix, qr_zero = _parse_qr_start_sample(qr_start_sample)
+        if "sample_prefix" not in config and "samplePrefix" not in config:
+            sample_prefix = qr_prefix
+        if start_sample is None:
+            start_sample = qr_zero
+        elif bool(start_sample) != qr_zero:
+            raise ValueError(
+                "'SS' conflicts with 'start_sample_from_zero' in study_config."
+            )
+    start_sample_from_zero = _as_bool(
+        False if start_sample is None else start_sample,
+        "start_sample_from_zero",
+    )
+    relative_intervals = _as_relative_schedule(
+        _config_value(
+            config,
+            "saliva_distances",
+            "salivaDistances",
+            "saliva_times",
+            "T",
+            default=[0, 30, 15, 15],
+        )
+    )
+    absolute_times = _as_absolute_schedule(
+        _config_value(
+            config,
+            "saliva_alarm_times",
+            "salivaAlarmTimes",
+            "saliva_absolute_times",
+            "A",
+            default=[],
+        )
+    )
+    if not relative_intervals and not absolute_times:
+        raise ValueError(
+            "A study configuration needs at least one relative or fixed sampling time."
+        )
+    has_evening_sample = _as_bool(
+        _config_value(
+            config, "has_evening_sample", "hasEveningSample", "E", default=bool(absolute_times)
+        ),
+        "has_evening_sample",
+    )
+    check_duplicates = _as_bool(
+        _config_value(config, "check_duplicates", "checkDuplicates", "FD", default=False),
+        "check_duplicates",
+    )
+    enable_manual_scan = _as_bool(
+        _config_value(config, "enable_manual_scan", "enableManualScan", "FM", default=False),
+        "enable_manual_scan",
+    )
+    seed = _as_int(_config_value(config, "seed", default=20260101), "seed", minimum=0)
+    configured_participants = _config_value(
+        config, "num_participants", "numParticipants", "NP", default=None
+    )
+    participant_count = (
+        n_participants if n_participants is not None else configured_participants
+    )
+    if participant_count is None:
+        participant_count = 80
+    participant_count = _as_int(participant_count, "n_participants", minimum=1)
+    registrations = _parse_registrations(
+        _config_value(config, "registrations", default=None),
+        default_study_days=_as_int(
+            _config_value(config, "study_days", "numDays", "D", default=4),
+            "study_days",
+            minimum=1,
+        ),
+        sample_count=len(relative_intervals) + len(absolute_times),
+    )
+    filename_token = _filename_token(
+        _config_value(config, "filename_token", default=study_name)
+    )
+    description = _as_non_empty_string(
+        _config_value(
+            config,
+            "description",
+            default="Synthetic CARWatch study generated from a Study Manager-style configuration.",
+        ),
+        "description",
+    )
+    return (
+        _SyntheticStudy(
+            study_name=study_name,
+            filename_token=filename_token,
+            description=description,
+            participant_prefix=participant_prefix,
+            sample_prefix=sample_prefix,
+            start_sample_from_zero=start_sample_from_zero,
+            relative_intervals=relative_intervals,
+            absolute_times=absolute_times,
+            has_evening_sample=has_evening_sample,
+            check_duplicates=check_duplicates,
+            enable_manual_scan=enable_manual_scan,
+            registrations=registrations,
+            seed=seed,
+        ),
+        participant_count,
+    )
+
+
+def _decode_qr_config(payload: str) -> dict[str, Any]:
+    """Decode the compact Study Manager QR payload into configuration fields."""
+    fields = payload.split(";")
+    if not fields or fields[0] != "CARWATCH":
+        raise ValueError("Study Manager QR payloads must begin with 'CARWATCH;'.")
+    decoded: dict[str, Any] = {}
+    for field in fields[1:]:
+        if not field:
+            continue
+        if ":" not in field:
+            raise ValueError(f"Invalid Study Manager QR field: {field!r}.")
+        name, value = field.split(":", maxsplit=1)
+        if name in decoded:
+            raise ValueError(f"Duplicate Study Manager QR field: {name!r}.")
+        decoded[name] = value
+    for key in ("D", "NP"):
+        if key in decoded:
+            try:
+                decoded[key] = int(decoded[key])
+            except ValueError as error:
+                raise ValueError(f"QR field {key!r} must be an integer.") from error
+    for key in ("E", "FD", "FM"):
+        if key in decoded:
+            try:
+                decoded[key] = int(decoded[key])
+            except ValueError as error:
+                raise ValueError(f"QR field {key!r} must be 0 or 1.") from error
+    if "T" in decoded:
+        decoded["T"] = [] if not decoded["T"] else [int(value) for value in decoded["T"].split(",")]
+    if "A" in decoded:
+        decoded["A"] = [] if not decoded["A"] else decoded["A"].split(",")
+    return decoded
+
+
+def _parse_registrations(
+    registrations: Any,
+    *,
+    default_study_days: int,
+    sample_count: int,
+) -> tuple[_Registration, ...]:
+    if registrations is None:
+        registrations = [
+            {
+                "study_name": "Study1",
+                "study_days": default_study_days,
+                "registration_date": "2026-01-04",
+            }
+        ]
+    if isinstance(registrations, (str, bytes)) or not isinstance(registrations, Sequence):
+        raise TypeError("'registrations' must be a sequence of mappings.")
+    if not registrations:
+        raise ValueError("'registrations' must contain at least one registration.")
+
+    parsed: list[_Registration] = []
+    for number, raw_registration in enumerate(registrations, start=1):
+        if not isinstance(raw_registration, Mapping):
+            raise TypeError(f"registrations[{number - 1}] must be a mapping.")
+        name = _as_non_empty_string(
+            _config_value(
+                raw_registration,
+                "study_name",
+                "studyName",
+                "N",
+                default=f"Study{number}",
+            ),
+            f"registrations[{number - 1}].study_name",
+        )
+        study_days = _as_int(
+            _config_value(
+                raw_registration,
+                "study_days",
+                "numDays",
+                "D",
+                default=default_study_days,
+            ),
+            f"registrations[{number - 1}].study_days",
+            minimum=1,
+        )
+        date = _as_date(
+            _config_value(
+                raw_registration,
+                "registration_date",
+                default=(pd.Timestamp("2026-01-04") + pd.Timedelta(days=7 * (number - 1))).date().isoformat(),
+            ),
+            f"registrations[{number - 1}].registration_date",
+        )
+        raw_dates = _config_value(raw_registration, "collection_dates", default=None)
+        if raw_dates is None:
+            start = pd.Timestamp(date) + pd.Timedelta(days=1)
+            dates = tuple((start + pd.Timedelta(days=day)).date().isoformat() for day in range(study_days))
+        else:
+            if isinstance(raw_dates, (str, bytes)) or not isinstance(raw_dates, Sequence):
+                raise TypeError(f"registrations[{number - 1}].collection_dates must be a sequence.")
+            dates = tuple(_as_date(value, f"registrations[{number - 1}].collection_dates") for value in raw_dates)
+            if len(dates) != study_days:
+                raise ValueError(
+                    f"registrations[{number - 1}].collection_dates has {len(dates)} dates, "
+                    f"but study_days is {study_days}."
+                )
+        raw_ids = _config_value(raw_registration, "saliva_ids", default=None)
+        if raw_ids is None:
+            saliva_ids = None
+        else:
+            if isinstance(raw_ids, (str, bytes)) or not isinstance(raw_ids, Sequence):
+                raise TypeError(f"registrations[{number - 1}].saliva_ids must be a sequence.")
+            saliva_ids = tuple(_as_non_empty_string(value, "saliva_ids") for value in raw_ids)
+            if len(saliva_ids) != sample_count or len(set(saliva_ids)) != len(saliva_ids):
+                raise ValueError(
+                    f"registrations[{number - 1}].saliva_ids must contain {sample_count} unique identifiers."
+                )
+        condition = _config_value(raw_registration, "condition", default=None)
+        if condition is not None:
+            condition = _as_non_empty_string(condition, "condition")
+        parsed.append(_Registration(name, study_days, date, dates, saliva_ids, condition))
+    if len({registration.study_name for registration in parsed}) != len(parsed):
+        raise ValueError("Registration study_name values must be unique within a synthetic study.")
+    return tuple(parsed)
+
+
+def _as_non_empty_string(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"'{name}' must be a non-empty string.")
+    return value.strip()
+
+
+def _as_int(value: Any, name: str, *, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"'{name}' must be an integer.")
+    value = int(value)
+    if value < minimum:
+        raise ValueError(f"'{name}' must be at least {minimum}.")
+    return value
+
+
+def _as_bool(value: Any, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, np.integer)) and value in {0, 1}:
+        return bool(value)
+    raise TypeError(f"'{name}' must be a boolean.")
+
+
+def _as_relative_schedule(value: Any) -> tuple[int, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError("'saliva_distances' must be a sequence of minutes.")
+    values = tuple(_as_int(item, "saliva_distances", minimum=0) for item in value)
+    return values
+
+
+def _as_absolute_schedule(value: Any) -> tuple[str, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError("'saliva_alarm_times' must be a sequence of local clock times.")
+    parsed: list[str] = []
+    for item in value:
+        if isinstance(item, (int, np.integer)):
+            item = f"{int(item):04d}"
+        if not isinstance(item, str):
+            raise TypeError("'saliva_alarm_times' entries must be strings or HHMM integers.")
+        compact = item.replace(":", "")
+        if len(compact) != 4 or not compact.isdigit():
+            raise ValueError(f"Invalid fixed saliva alarm time: {item!r}.")
+        formatted = f"{compact[:2]}:{compact[2:]}"
+        try:
+            pd.Timestamp(f"2000-01-01 {formatted}")
+        except ValueError as error:
+            raise ValueError(f"Invalid fixed saliva alarm time: {item!r}.") from error
+        parsed.append(formatted)
+    return tuple(parsed)
+
+
+def _as_date(value: Any, name: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"'{name}' must be an ISO date string.")
+    try:
+        parsed = pd.Timestamp(value)
+    except ValueError as error:
+        raise ValueError(f"'{name}' must be an ISO date string.") from error
+    if value != parsed.date().isoformat():
+        raise ValueError(f"'{name}' must use YYYY-MM-DD format.")
+    return value
+
+
+def _parse_qr_start_sample(value: Any) -> tuple[str, bool]:
+    sample = _as_non_empty_string(value, "SS")
+    if not sample[-1].isdigit():
+        raise ValueError("'SS' must end with the starting sample number, such as 'S1'.")
+    position = int(sample[-1])
+    if position not in {0, 1}:
+        raise ValueError("'SS' must identify S0 or S1-style first samples.")
+    return sample[:-1], position == 0
+
+
+def _filename_token(value: Any) -> str:
+    text = _as_non_empty_string(value, "filename_token")
+    return "".join(character if character.isalnum() else "-" for character in text).strip("-") or "study"
 
 
 def _timestamp(value: str) -> pd.Timestamp:
@@ -304,15 +584,22 @@ def _event(value: pd.Timestamp, action: str, payload: dict[str, object]) -> str:
     return f"{milliseconds};local;{action};{json.dumps(payload, separators=(',', ':'))}\n"
 
 
-def _opaque_sample_id(study: _SyntheticStudy, registration: int, position: int) -> str:
-    digest = hashlib.sha256(
-        f"{study.directory_name}|{registration}|{position}".encode()
-    ).hexdigest()[:10]
-    return f"tube-{digest}"
+def _sample_ids(study: _SyntheticStudy, registration: _Registration) -> tuple[str, ...]:
+    """Return opaque registered tube identifiers without interpreting their text."""
+    if registration.saliva_ids is not None:
+        return registration.saliva_ids
+    first_position = 0 if study.start_sample_from_zero else 1
+    return tuple(
+        f"{study.sample_prefix}{position}"
+        for position in range(first_position, first_position + study.sample_count)
+    )
 
 
 def _barcode(participant: str, registration: int, position: int) -> str:
-    return f"9{int(participant[2:]):02d}{registration:02d}{position:02d}"
+    digest = hashlib.sha256(
+        f"{participant}|{registration}|{position}".encode()
+    ).hexdigest()[:8]
+    return str(int(digest, 16)).zfill(10)[-10:]
 
 
 def _metadata(
@@ -323,14 +610,12 @@ def _metadata(
     return {
         "study_name": registration.study_name,
         "study_days": registration.study_days,
-        "saliva_ids": [
-            _opaque_sample_id(study, registration_number, position)
-            for position in range(1, study.sample_count + 1)
-        ],
+        "saliva_ids": list(_sample_ids(study, registration)),
         "saliva_times": list(study.relative_intervals),
         "saliva_absolute_times": list(study.absolute_times),
-        "check_duplicates": True,
-        "has_evening_salivette": bool(study.absolute_times),
+        "check_duplicates": study.check_duplicates,
+        "has_evening_salivette": study.has_evening_sample,
+        "enable_manual_scan": study.enable_manual_scan,
     }
 
 
@@ -484,8 +769,7 @@ def _write_study(
                 ),
                 encoding="utf-8",
             )
-            sample_ids = _metadata(study, configuration, registration_number)["saliva_ids"]
-            assert isinstance(sample_ids, list)
+            sample_ids = _sample_ids(study, configuration)
             for registration_day, collection_date in enumerate(
                 configuration.collection_dates, start=1
             ):
@@ -592,7 +876,7 @@ def _write_cortisol_data(
     }
     canonical_day = 0
     for registration_number, registration in enumerate(study.registrations, start=1):
-        condition = _condition(study, registration_number)
+        condition = _condition(study, registration)
         for _ in registration.collection_dates:
             canonical_day += 1
             daily_multiplier = float(rng.lognormal(mean=0, sigma=0.14))
@@ -601,8 +885,7 @@ def _write_cortisol_data(
                 for position, multiplier in enumerate(profile, start=1):
                     condition_multiplier = (
                         1.12
-                        if study.directory_name == "car_2week_conditions"
-                        and condition == "challenge"
+                        if condition.casefold() == "challenge"
                         else 1.0
                     )
                     value = (
@@ -625,16 +908,28 @@ def _write_cortisol_data(
 
 
 def _cortisol_profile(study: _SyntheticStudy) -> tuple[float, ...]:
+    """Return a plausible CAR or mixed diurnal profile for any sample count."""
+    relative_count = len(study.relative_intervals)
+    if relative_count == 1:
+        morning = [1.0]
+    elif relative_count == 4:
+        morning = [1.0, 1.62, 1.78, 1.42]
+    else:
+        peak_position = min(relative_count - 1, max(1, relative_count // 2))
+        rise = np.linspace(1.0, 1.75, peak_position + 1)
+        fall = np.linspace(1.60, 1.40, relative_count - len(rise))
+        morning = [*rise, *fall]
     if study.absolute_times:
-        return (1.0, 1.40, 1.72, 1.55, 0.72, 0.38)
-    return (1.0, 1.62, 1.78, 1.42)
+        afternoon = np.linspace(0.72, 0.38, len(study.absolute_times))
+        return tuple(float(value) for value in [*morning, *afternoon])
+    return tuple(float(value) for value in morning)
 
 
-def _condition(study: _SyntheticStudy, registration: int) -> str:
-    if study.directory_name == "car_2week_conditions":
-        return ("control", "challenge")[registration - 1]
-    if study.directory_name == "diurnal_4week_mixed":
-        return f"week_{registration}"
+def _condition(study: _SyntheticStudy, registration: _Registration) -> str:
+    if registration.condition is not None:
+        return registration.condition
+    if len(study.registrations) > 1:
+        return registration.study_name
     return "diurnal" if study.absolute_times else "car"
 
 
@@ -645,12 +940,14 @@ def _write_readme(
     create_cortisol_data: bool,
 ) -> None:
     schedule = [*study.relative_intervals, *study.absolute_times]
-    readme = f"""# {study.directory_name}
+    readme = f"""# {study.study_name}
 
 {study.description}
 
-- Participants: `vp01` to `vp80` by default
+- Participants: `{study.participant_prefix}01` to `{study.participant_prefix}80` by default
 - Canonical collection days: `{study.canonical_day_count}` per participant
+- Registrations: `{", ".join(registration.study_name for registration in study.registrations)}`
+- Registered tubes: `{", ".join(_sample_ids(study, study.registrations[0]))}`
 - Schedule: `{schedule}` (`int` values are relative intervals in minutes; strings are fixed local clock times)
 - Compliance: exactly 90% of expected samples are compliant after diary patches
 - Intentional first-pass issues: a small deterministic subset of missing barcode scans, including some days with a missing awakening event

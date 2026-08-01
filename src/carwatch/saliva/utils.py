@@ -13,7 +13,34 @@ __all__ = ["saliva_feature_wide_to_long", "sample_times_datetime_to_minute"]
 
 
 def saliva_feature_wide_to_long(data: pd.DataFrame, saliva_type: str) -> pd.DataFrame:
-    """Convert wide saliva features into a feature-indexed long dataframe."""
+    """Convert one biomarker's wide feature table to a long representation.
+
+    Feature functions return one row per sampling series and names such as
+    ``cortisol_auc_g`` or ``cortisol_max_val``. This helper selects all columns
+    beginning with ``"<saliva_type>_"``, removes that prefix, and makes the
+    remaining feature name a ``saliva_feature`` index level. It is useful for
+    plotting, joining feature sets, or exporting a tidy table.
+
+    Parameters
+    ----------
+    data
+        Wide dataframe returned by :func:`carwatch.saliva.compute_features` or
+        by the individual saliva-feature functions. Its index is retained.
+    saliva_type
+        Biomarker prefix to select, for example ``"cortisol"``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One value column named after ``saliva_type`` and an additional
+        ``saliva_feature`` index level.
+
+    Raises
+    ------
+    carwatch.exceptions.SchemaError
+        If no columns use the requested biomarker prefix.
+
+    """
     prefix = f"{saliva_type}_"
     columns = [column for column in data.columns if str(column).startswith(prefix)]
     if not columns:
@@ -28,7 +55,35 @@ def saliva_feature_wide_to_long(data: pd.DataFrame, saliva_type: str) -> pd.Data
 def sample_times_datetime_to_minute(
     sample_times: pd.Series | pd.DataFrame,
 ) -> pd.Series | pd.DataFrame:
-    """Convert datetime-like sampling times to minutes relative to the first sample."""
+    """Express sampling timestamps as minutes since the first sample.
+
+    This generic helper prepares external saliva tables for feature functions
+    that require actual sampling times. For converted CARWatch Study Results,
+    use the existing ``time_min`` field instead: it already incorporates
+    recorded app timing, accepted diary patches, and canonical day assignment.
+
+    Parameters
+    ----------
+    sample_times
+        Either a wide dataframe with one sampling position per column, or a
+        long series indexed by exactly one ``sample`` or ``scheduled_sample``
+        level. Values must be datetime-like, ``datetime.time`` values, strings
+        parseable as times/durations, or timedeltas.
+
+    Returns
+    -------
+    pandas.Series or pandas.DataFrame
+        Values in minutes relative to the first wide column. The input shape is
+        retained; a long input is returned with its original index levels.
+
+    Raises
+    ------
+    carwatch.exceptions.SchemaError
+        If a long series does not identify exactly one sample level.
+    TypeError
+        If the input type or its timestamp values are unsupported.
+
+    """
     if not isinstance(sample_times, pd.Series | pd.DataFrame):
         raise TypeError("Sample times must be a pandas Series or DataFrame.")
     is_series = isinstance(sample_times, pd.Series)

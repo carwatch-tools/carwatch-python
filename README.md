@@ -21,6 +21,20 @@ manual diary fallbacks, and biomarker features.
 
 **Documentation:** [User guides and API reference](https://github.com/carwatch-tools/carwatch-python/tree/main/docs)
 
+## What CARWatch produces
+
+CARWatch makes sampling adherence visible at the participant-day level. The
+timeline shows the recorded sampling times, protocol targets, app-updated
+targets, timing deviations, and the source of each timestamp.
+
+![Sampling timeline with app-updated targets and timing compliance](docs/images/sampling_timeline.png)
+
+Conversion anomalies can be resolved in a spreadsheet or in an optional,
+interactive notebook editor. The editor limits decisions to actions valid for
+the selected issue and refreshes the queue after upstream corrections.
+
+![Interactive conversion issue editor in Jupyter](docs/images/conversion_issue_editor.png)
+
 ## Installation
 
 CARWatch requires Python 3.10 or newer.
@@ -133,7 +147,7 @@ wide diary before the second conversion:
 ```python
 decisions = cw.logs.load_conversion_issue_report("conversion_issues.csv")
 manual_diary = cw.io.load_manual_diary("manual_diary.csv")
-checker = cw.SamplingComplianceChecker(
+checker = cw.compliance.SamplingComplianceChecker(
     awakening_delay_tolerance_min=5,
     sampling_delay_tolerance_min=5,
     absolute_time_tolerance_min=15,

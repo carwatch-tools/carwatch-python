@@ -11,6 +11,8 @@ This is the API Reference for ``carwatch``.
 
     io
     logs
+    merge
+    saliva
     compliance
     example_data
     plotting

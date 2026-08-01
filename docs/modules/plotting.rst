@@ -3,11 +3,14 @@ CARWatch visualizations
 
 .. currentmodule:: carwatch.plotting
 
-These functions visualize final long CARWatch tables. They never modify raw
-logs, conversion decisions, or laboratory measurements. Static plotting
-functions return a ``(fig, ax)`` tuple so figures can be adapted or saved in a
-notebook. ``interactive_sampling_timeline`` displays and returns an IPython
-widget for participant-day inspection.
+These functions visualize complete canonical wide Study Results, including
+laboratory values added by :func:`carwatch.merge.merge_saliva`. The explicit
+long sample table returned by :func:`carwatch.logs.extract_sample_events_from_summary`
+is also accepted where applicable. They never modify raw logs, conversion
+decisions, or laboratory measurements. Static plotting functions return a
+``(fig, ax)`` tuple so figures can be adapted or saved in a notebook.
+``interactive_sampling_timeline`` displays and returns an IPython widget for
+participant-day inspection.
 
 Sampling timeline
 -----------------

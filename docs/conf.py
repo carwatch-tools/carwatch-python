@@ -42,6 +42,7 @@ copyright = "{} - now, MaD Lab, FAU".format(datetime.now().year)
 HERE = Path(__file__).parent
 with (HERE.parent / "README.md").open() as f:
     out = f.read()
+out = out.replace("](" + "docs/images/", "](images/")
 with (HERE / "README.md").open("w+") as f:
     f.write(out)
 

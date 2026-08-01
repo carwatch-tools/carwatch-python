@@ -77,17 +77,21 @@ uv add carwatch
 Add JupyterLab and its Python kernel to the analysis environment:
 
 ```bash
-uv add --dev jupyterlab ipykernel
+uv add jupyterlab ipykernel
 ```
 
 `uv` now creates `.venv`, installs Python if necessary, installs all packages,
-and writes the exact resolved versions to `uv.lock`.
+and writes the exact resolved versions to `uv.lock`. Register a named kernel so
+the project environment remains identifiable when opening notebooks:
 
-No separate IPython kernel registration is required for this setup. JupyterLab
-and `ipykernel` are installed in the same `.venv`, and
-`uv run jupyter lab` starts JupyterLab from that environment. Register a named
-kernel only when JupyterLab is installed globally or started from another
-environment.
+```bash
+uv run python -m ipykernel install --user \
+  --name carwatch-analysis \
+  --display-name "Python (carwatch-analysis)"
+```
+
+Select **Python (carwatch-analysis)** as the notebook kernel. This connects the
+notebook to this project's `.venv`, including its CARWatch installation.
 
 To use the latest unreleased source instead of the PyPI release, run:
 
@@ -104,9 +108,8 @@ new notebook after starting JupyterLab:
 uv run jupyter lab
 ```
 
-JupyterLab opens in the web browser. A notebook started from this project uses
-the project environment. Select the default Python kernel and verify that it
-can import CARWatch:
+JupyterLab opens in the web browser. Select **Python (carwatch-analysis)** and
+verify that it can import CARWatch:
 
 ```python
 import carwatch as cw

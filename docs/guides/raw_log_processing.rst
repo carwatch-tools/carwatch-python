@@ -2,8 +2,9 @@ Registration-aware raw-log processing
 =====================================
 
 CARWatch raw-log conversion uses a two-pass workflow. The first pass reconstructs
-the protocol and reports anomalies. Researchers edit the proposed decisions
-outside Python. The second pass applies those decisions to the original logs.
+the protocol and reports anomalies. Researchers review the proposed decisions
+either in a spreadsheet or in the optional interactive notebook editor. The
+second pass applies those decisions to the original logs.
 Conversion requires usable ``study_metadata`` registration events. Historical
 metadata-free logs are loadable for inspection but are no longer converted by
 assigning one study day per file.
@@ -74,6 +75,52 @@ and decision reference is part of the
 :func:`carwatch.logs.convert_raw_logs_to_study_manager_summary` API
 documentation.
 
+Manual diary format
+-------------------
+
+When an accepted issue action uses a manual diary timestamp, provide one wide
+CSV row per participant and canonical day. ``sampling_time_1`` corresponds to
+the first registered sample position, independent of the physical tube ID.
+Times use local 24-hour ``HH:MM`` notation; unused sampling positions may be
+empty.
+
+.. code-block:: text
+
+    participant,day,date,awakening_time,sampling_time_1,sampling_time_2,sampling_time_3,sampling_time_4
+    vp01,D1,2026-03-02,06:15,06:18,06:48,07:03,07:18
+    vp01,D2,2026-03-03,06:20,06:22,06:52,07:07,07:22
+
+``participant``, ``day``, ``date``, and ``awakening_time`` are mandatory.
+The loader validates dates, times, duplicate participant-day rows, and gaps in
+the numbered sampling columns before conversion.
+
+Review issues interactively
+---------------------------
+
+Install the optional interactive dependencies with ``uv add "carwatch[interactive]"``.
+The editor keeps decisions in memory, exposes only valid actions for each
+issue, and refreshes the queue after applying upstream decisions in warning
+mode. The final strict conversion still uses ``editor.decisions``.
+
+.. code-block:: python
+
+    from IPython.display import display
+
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs,
+        conversion_report["issues"],
+        manual_diary=manual_diary,
+    )
+    display(editor.widget)
+
+    # Select an issue, set its decision, then click "Refresh remaining issues".
+    study_results = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=editor.decisions,
+        manual_diary=manual_diary,
+    )
+
 Apply decisions
 ---------------
 
@@ -113,7 +160,7 @@ samples:
 
 .. code-block:: python
 
-    checker = cw.SamplingComplianceChecker(
+    checker = cw.compliance.SamplingComplianceChecker(
         awakening_delay_tolerance_min=5,
         sampling_delay_tolerance_min=5,
         absolute_time_tolerance_min=15,

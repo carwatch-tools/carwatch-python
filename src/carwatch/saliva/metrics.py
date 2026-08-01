@@ -264,7 +264,39 @@ def standard_features(
     group_cols: str | Sequence[str] | None = None,
     keep_index: bool = True,
 ) -> pd.DataFrame | dict[str, pd.DataFrame]:
-    """Compute argument of maximum, mean, standard deviation, skew, and kurtosis."""
+    """Compute descriptive statistics for each saliva sampling series.
+
+    The output includes the sample at which the maximum occurred, arithmetic
+    mean, sample standard deviation, skewness, and excess kurtosis. This is a
+    convenience summary for generic saliva data; use
+    :func:`compute_features_from_carwatch` for timing-aware CARWatch response
+    features.
+
+    Parameters
+    ----------
+    data
+        Long saliva dataframe with a numeric biomarker column and one
+        ``sample`` or ``scheduled_sample`` index level. All other index levels
+        identify a sampling series.
+    saliva_type
+        Biomarker column name, or a sequence of column names to calculate
+        independently.
+    group_cols
+        Optional dataframe columns or index levels to aggregate across before
+        calculating the statistics. For example, use ``"condition"`` for
+        condition-level summaries.
+    keep_index
+        Keep the series-identifying index in non-grouped output. Ignored for
+        grouped output.
+
+    Returns
+    -------
+    pandas.DataFrame or dict[str, pandas.DataFrame]
+        One row per series or requested group. Column names use the biomarker
+        prefix, for example ``cortisol_mean``. A biomarker sequence returns a
+        dictionary keyed by biomarker name.
+
+    """
     if not isinstance(saliva_type, str):
         return {
             current: standard_features(
@@ -304,7 +336,35 @@ def mean_se(
     group_cols: str | Sequence[str] | None = None,
     remove_s0: bool = False,
 ) -> pd.DataFrame | dict[str, pd.DataFrame]:
-    """Compute mean and standard error per saliva sample."""
+    """Compute mean and standard error for every scheduled sample position.
+
+    This describes a cohort or subgroup at each collection point. It is not a
+    within-person response-feature calculation; use :func:`compute_features`
+    or :func:`compute_features_from_carwatch` for that purpose.
+
+    Parameters
+    ----------
+    data
+        Long saliva dataframe with a numeric biomarker column and a ``sample``
+        or ``scheduled_sample`` index level.
+    saliva_type
+        Biomarker column name, or a sequence of columns to summarize
+        independently.
+    group_cols
+        Optional dataframe columns or index levels defining separate summaries,
+        such as ``"condition"``.
+    remove_s0
+        Exclude a baseline sample labelled ``0``, ``"0"``, or ``"S0"`` before
+        aggregation.
+
+    Returns
+    -------
+    pandas.DataFrame or dict[str, pandas.DataFrame]
+        Mean and standard error columns indexed by grouping fields and sample
+        position. A biomarker sequence returns a dictionary keyed by biomarker
+        name.
+
+    """
     if not isinstance(saliva_type, str):
         return {
             current: mean_se(

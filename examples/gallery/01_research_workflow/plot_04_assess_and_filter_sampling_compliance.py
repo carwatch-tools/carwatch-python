@@ -11,8 +11,6 @@ results dataframe and preserves the original audit-ready Study Results.
 from pathlib import Path
 import tempfile
 
-import matplotlib.pyplot as plt
-
 import carwatch as cw
 
 
@@ -36,5 +34,4 @@ study_results = cw.logs.convert_raw_logs_to_study_manager_summary(
 
 print(cw.compliance.summarize_compliance(study_results))
 analysis_results = cw.compliance.drop_non_compliant_samples(study_results)
-fig, _ = cw.plotting.plot_compliance_overview(study_results)
-plt.show()
+fig, ax = cw.plotting.plot_compliance_overview(study_results)

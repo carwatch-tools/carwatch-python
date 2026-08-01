@@ -12,8 +12,6 @@ or schedule fallback.
 from pathlib import Path
 import tempfile
 
-import matplotlib.pyplot as plt
-
 import carwatch as cw
 
 
@@ -37,10 +35,9 @@ study_results = cw.logs.convert_raw_logs_to_study_manager_summary(
 samples = cw.logs.extract_sample_events_from_summary(study_results).reset_index()
 selected = samples.loc[samples["sample_compliant"].eq(False)].iloc[0]
 
-fig, _ = cw.plotting.plot_sampling_timeline(
+fig, ax = cw.plotting.plot_sampling_timeline(
     study_results,
     participant=selected["participant"],
     day=selected["day"],
     figsize=(10, 6),
 )
-plt.show()

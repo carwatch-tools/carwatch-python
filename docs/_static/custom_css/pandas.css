@@ -1,0 +1,5 @@
+/* Keep wide pandas previews inside their own scroll container. */
+.output_html:has(table.dataframe) > div {
+    max-width: 100%;
+    overflow-x: auto;
+}

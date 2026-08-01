@@ -221,8 +221,7 @@ def plot_sampling_timeline(
                 )
 
     missing = selected.loc[
-        selected["sampling_time"].isna()
-        & selected["_protocol_target_time"].notna()
+        selected["sampling_time"].isna() & selected["_protocol_target_time"].notna()
     ]
     if show_expected and not missing.empty:
         ax.scatter(
@@ -953,8 +952,10 @@ def _protocol_target_times(frame: pd.DataFrame) -> pd.Series:
         interval = pd.to_numeric(
             row.get("expected_interval_min", pd.NA), errors="coerce"
         )
-        if schedule_type is not pd.NA and schedule_type == "absolute" and pd.notna(
-            absolute
+        if (
+            schedule_type is not pd.NA
+            and schedule_type == "absolute"
+            and pd.notna(absolute)
         ):
             targets.append(absolute)
         elif (
@@ -989,8 +990,10 @@ def _app_target_times(frame: pd.DataFrame) -> pd.Series:
         interval = pd.to_numeric(
             row.get("expected_interval_min", pd.NA), errors="coerce"
         )
-        if schedule_type is not pd.NA and schedule_type == "absolute" and pd.notna(
-            absolute
+        if (
+            schedule_type is not pd.NA
+            and schedule_type == "absolute"
+            and pd.notna(absolute)
         ):
             targets.append(absolute)
             continue
@@ -1036,7 +1039,10 @@ def _add_timing_connectors(ax: Axes, actual: pd.DataFrame) -> None:
                 },
                 zorder=2,
             )
-            midpoint = pd.Timestamp(planned) + (pd.Timestamp(recorded) - pd.Timestamp(planned)) / 2
+            midpoint = (
+                pd.Timestamp(planned)
+                + (pd.Timestamp(recorded) - pd.Timestamp(planned)) / 2
+            )
             ax.annotate(
                 _format_timing_deviation(deviation_min),
                 xy=(midpoint, position),
@@ -1295,7 +1301,7 @@ def _interactive_widget_dependencies() -> tuple[Any, Any, Any]:
     except ImportError as exc:
         raise ImportError(
             "Interactive CARWatch plots require the optional 'interactive' extra. "
-            "Install it with `pip install \"carwatch[interactive]\"` or "
+            'Install it with `pip install "carwatch[interactive]"` or '
             '`uv add "carwatch[interactive]"`. '
         ) from exc
     return widgets, clear_output, display

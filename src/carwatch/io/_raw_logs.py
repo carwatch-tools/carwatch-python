@@ -242,7 +242,7 @@ def load_raw_logs_from_participant_folders(
         na_position="last",
     ).reset_index(drop=True)
     audit["raw_event_count"] = pd.array(audit["raw_event_count"], dtype="Int64")
-    #for column in _SOURCE_AUDIT_COLUMNS[:-1]:
+    # for column in _SOURCE_AUDIT_COLUMNS[:-1]:
     #    audit[column] = pd.array(audit[column], dtype="string")
     audit = audit[_SOURCE_AUDIT_COLUMNS]
     return result, audit

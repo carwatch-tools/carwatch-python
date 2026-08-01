@@ -424,10 +424,10 @@ def _validate_saved_study_results(data: pd.DataFrame) -> None:
             continue
         day_level = str(sample) == _DAY_SAMPLE
         sample_variable = str(variable) in {
-                *_SAMPLE_VARIABLES,
-                *_COMPLIANCE_SAMPLE_VARIABLES,
-                "sampling_time_source",
-                "sample_position",
+            *_SAMPLE_VARIABLES,
+            *_COMPLIANCE_SAMPLE_VARIABLES,
+            "sampling_time_source",
+            "sample_position",
             "day_expected",
             "day_scanned",
         }

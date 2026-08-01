@@ -576,8 +576,10 @@ def _clear_removed_wide_samples(
         return result
     removed_index = removed.reset_index()[["participant", "day", "scheduled_sample"]]
     if drop_entire_day:
-        for participant, day in removed_index[["participant", "day"]].drop_duplicates().itertuples(
-            index=False
+        for participant, day in (
+            removed_index[["participant", "day"]]
+            .drop_duplicates()
+            .itertuples(index=False)
         ):
             columns = [column for column in result.columns if column[0] == day]
             _clear_wide_values(result, participant, columns)

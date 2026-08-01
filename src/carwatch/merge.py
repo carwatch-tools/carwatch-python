@@ -231,8 +231,8 @@ def _merge_events_into_summary(
 ) -> pd.DataFrame:
     """Place merged long fields back into the canonical wide result schema."""
     events = merged.reset_index()
-    missing_context = events[["participant", "day", "scheduled_sample"]].isna().any(
-        axis=1
+    missing_context = (
+        events[["participant", "day", "scheduled_sample"]].isna().any(axis=1)
     )
     if missing_context.any():
         values = events.loc[
@@ -249,7 +249,10 @@ def _merge_events_into_summary(
         variable for variable in dict.fromkeys(added_variables) if variable in events
     ]
     for variable in available:
-        if variable in {"recorded_sample_in_schedule"} and events[variable].isna().all():
+        if (
+            variable in {"recorded_sample_in_schedule"}
+            and events[variable].isna().all()
+        ):
             continue
         if _is_day_metadata(events, variable):
             _add_day_variable(result, events, variable)
@@ -278,7 +281,9 @@ def _is_day_metadata(events: pd.DataFrame, variable: str) -> bool:
     return bool(counts.le(1).all())
 
 
-def _add_day_variable(result: pd.DataFrame, events: pd.DataFrame, variable: str) -> None:
+def _add_day_variable(
+    result: pd.DataFrame, events: pd.DataFrame, variable: str
+) -> None:
     values = (
         events[["participant", "day", variable]]
         .groupby(["participant", "day"], as_index=False, sort=False)[variable]
@@ -290,9 +295,11 @@ def _add_day_variable(result: pd.DataFrame, events: pd.DataFrame, variable: str)
         result.at[row["participant"], (row["day"], "day", variable)] = row[variable]
 
 
-def _add_sample_variable(result: pd.DataFrame, events: pd.DataFrame, variable: str) -> None:
-    for day, sample in events[["day", "scheduled_sample"]].drop_duplicates().itertuples(
-        index=False
+def _add_sample_variable(
+    result: pd.DataFrame, events: pd.DataFrame, variable: str
+) -> None:
+    for day, sample in (
+        events[["day", "scheduled_sample"]].drop_duplicates().itertuples(index=False)
     ):
         result[(day, sample, variable)] = pd.NA
     for row in events.to_dict(orient="records"):

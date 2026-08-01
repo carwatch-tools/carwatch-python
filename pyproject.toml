@@ -1,7 +1,7 @@
 [project]
 name = "carwatch"
-version = "0.1.0"
-description = "Python package to analyze CARWatch and saliva data."
+version = "1.0.0"
+description = "Registration-aware processing of CARWatch sampling logs and saliva data."
 authors = [
     {name = "Robert Richer", email = "robert.richer@fau.de"},
 ]
@@ -17,6 +17,24 @@ dependencies = [
 ]
 license = "MIT"
 readme = "README.md"
+keywords = ["ambulatory assessment", "cortisol", "saliva", "sampling compliance"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Homepage = "https://github.com/carwatch-tools/carwatch-python"
+Documentation = "https://github.com/carwatch-tools/carwatch-python/tree/main/docs"
+Repository = "https://github.com/carwatch-tools/carwatch-python"
+Issues = "https://github.com/carwatch-tools/carwatch-python/issues"
+Changelog = "https://github.com/carwatch-tools/carwatch-python/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 interactive = ["ipydatagrid>=1.4,<2", "ipywidgets>=8,<9"]
@@ -28,7 +46,7 @@ build-backend = "hatchling.build"
 
 
 [tool.hatch.build.targets.sdist]
-include = ["src/carwatch"]
+include = ["src/carwatch", "CITATION.cff"]
 
 [tool.hatch.build.targets.wheel]
 include = ["src/carwatch"]

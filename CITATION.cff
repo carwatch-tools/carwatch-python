@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use CARWatch in scientific work, please cite the software and the associated article."
+type: software
+title: "CARWatch"
+version: 1.0.0
+date-released: 2026-08-01
+authors:
+  - family-names: Richer
+    given-names: Robert
+    email: robert.richer@fau.de
+repository-code: https://github.com/carwatch-tools/carwatch-python
+license: MIT
+preferred-citation:
+  type: article
+  authors:
+    - family-names: Richer
+      given-names: Robert
+    - family-names: Abel
+      given-names: Lena
+    - family-names: Kuederle
+      given-names: Arne
+    - family-names: Eskofier
+      given-names: Bjoern M.
+    - family-names: Rohleder
+      given-names: Nicolas
+  title: "CARWatch — A smartphone application for improving the accuracy of cortisol awakening response sampling"
+  journal: Psychoneuroendocrinology
+  volume: 151
+  pages: 106073
+  year: 2023
+  doi: 10.1016/j.psyneuen.2023.106073

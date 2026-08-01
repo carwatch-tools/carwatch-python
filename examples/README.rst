@@ -1,5 +1,5 @@
-Synthetic CARWatch workflows
-============================
+End-to-end synthetic notebooks
+==============================
 
 These notebooks reproduce the CARWatch workflow with deterministic
 synthetic data generated locally by ``carwatch.example_data``. They do not
@@ -19,3 +19,7 @@ Run them in order:
 
 All generated files are written below ``playground/data/example_studies``,
 which is ignored by Git.
+
+The categorized, single-task examples rendered in the documentation live in
+``examples/gallery``. Use those pages for a concise function-oriented recipe;
+use these notebooks for the complete teaching workflow.

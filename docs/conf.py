@@ -12,7 +12,6 @@ import os
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 #
-import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -151,7 +150,7 @@ intersphinx_mapping = {
 
 # Sphinx Gallary
 sphinx_gallery_conf = {
-    "examples_dirs": ["../examples"],
+    "examples_dirs": ["../examples/gallery"],
     "gallery_dirs": ["./auto_examples"],
     "reference_url": {
         "carwatch": None,
@@ -160,7 +159,7 @@ sphinx_gallery_conf = {
     # 'default_thumb_file': 'fig/logo.png',
     "backreferences_dir": "modules/generated/backreferences",
     "doc_module": ("carwatch",),
-    "filename_pattern": re.escape(os.sep),
+    "filename_pattern": r"plot_",
     "remove_config_comments": True,
     "show_memory": True,
 }

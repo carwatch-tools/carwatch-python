@@ -1,0 +1,73 @@
+Resolving conversion issues
+===========================
+
+Conversion issues form a resolution queue, not a list of silently applied
+corrections. First run the converter with ``errors="warn"`` and
+``create_report=True``. The returned results remain advisory; prefilled
+``user_decision="accept"`` values are proposals until the report is supplied
+again as ``issue_decisions``.
+
+.. code-block:: python
+
+    _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs, errors="warn", create_report=True
+    )
+    issues = report["issues"]
+
+Issue order
+-----------
+
+The report is indexed by ``participant`` and ``code`` and sorted so that broad
+protocol and day-assignment decisions appear before their sample-level
+consequences. Apply registrations, protocol ordering, and collection-date
+decisions first; these can supersede duplicate or missing-sample issues later
+in the same participant.
+
+Decision fields
+---------------
+
+``user_decision="accept"``
+    Apply the row's proposed action.
+
+``user_decision="keep"``
+    Keep the observed information unchanged when that is valid for the study.
+
+``user_decision="change"``
+    Select an allowed alternative in ``user_decision_value``. Examples include
+    ``use_default`` for a missing sample timestamp, ``use_latest_collection_date``,
+    ``sort_samples_by_time``, or a valid date-to-canonical-day JSON mapping.
+
+``user_decision="override_expected_sample"``
+    Reassign only the normalized expected-sample assignment for an invalid raw
+    expectation. The raw event, recorded sample, barcode, and timestamp remain
+    untouched. Supply an exact registered sample ID when no safe automatic
+    target exists.
+
+``drop_sample``, ``drop_day``, ``drop_participant``
+    Remove the affected analysis scope while retaining the raw event history
+    and decision provenance.
+
+An empty decision is unresolved. ``errors="raise"`` then stops conversion;
+``errors="warn"`` returns advisory results and issues.
+
+Spreadsheet and interactive workflows
+-------------------------------------
+
+For spreadsheet review, write and reload the issue table:
+
+.. code-block:: python
+
+    issues.to_csv("conversion_issues.csv")
+    decisions = cw.logs.load_conversion_issue_report("conversion_issues.csv")
+
+For notebook review, use the optional editor. **Refresh remaining issues**
+applies current decisions in warning mode, hides resolved or superseded rows,
+and exposes any remaining downstream issue. The final conversion is always a
+separate strict call using ``editor.decisions``.
+
+.. code-block:: python
+
+    from IPython.display import display
+
+    editor = cw.logs.interactive_conversion_issue_report(raw_logs, issues)
+    display(editor.widget)

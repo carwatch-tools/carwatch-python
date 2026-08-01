@@ -76,7 +76,7 @@ def generate_synthetic_study_data(
     non_compliant_sample_ratio: float = 0.10,
     missing_awakening_time_ratio: float = 0.01,
     missing_sampling_time_ratio: float = 0.02,
-    random_state: int | None = 20260101,
+    random_state: int | None = 42,
     create_cortisol_data: bool = False,
     overwrite: bool = False,
     validate: bool = True,

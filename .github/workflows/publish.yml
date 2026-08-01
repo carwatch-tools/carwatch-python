@@ -1,0 +1,30 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/carwatch
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: "3.10"
+      - name: Verify release tag
+        run: test "${GITHUB_REF_NAME}" = "v$(uv version --short)"
+      - name: Build distributions
+        run: uv build
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

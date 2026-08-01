@@ -43,6 +43,7 @@ HERE = Path(__file__).parent
 with (HERE.parent / "README.md").open() as f:
     out = f.read()
 out = out.replace("](" + "docs/images/", "](images/")
+out = out.replace('src="docs/_static/', 'src="_static/')
 with (HERE / "README.md").open("w+") as f:
     f.write(out)
 
@@ -125,7 +126,9 @@ html_theme_options = {
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-# html_static_path = ["_static"]
+html_static_path = ["_static"]
+html_logo = "_static/brand/logo.svg"
+html_favicon = "_static/brand/favicon.ico"
 
 # -- Options for extensions --------------------------------------------------
 # Intersphinx

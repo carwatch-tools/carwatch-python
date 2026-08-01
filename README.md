@@ -1,5 +1,7 @@
 # CARWatch — Python tools for processing CARWatch and saliva data
 
+<img src="docs/_static/brand/logo.svg" align="right" width="120" alt="CARWatch logo">
+
 [![PyPI](https://img.shields.io/pypi/v/carwatch)](https://pypi.org/project/carwatch/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://opensource.org/license/mit/)

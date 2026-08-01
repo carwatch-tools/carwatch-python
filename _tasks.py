@@ -35,6 +35,22 @@ def update_version_strings(file_path, new_version):
         f.truncate()
 
 
+def update_citation_version(file_path, new_version):
+    """Update the software version in Citation File Format metadata."""
+    version_regex = re.compile(r"^(version:\s*)(\d+\.\d+\.\d+-?\S*)$", re.M)
+    with file_path.open("r+") as f:
+        content = f.read()
+        f.seek(0)
+        f.write(
+            re.sub(
+                version_regex,
+                lambda match: f"{match.group(1)}{new_version}",
+                content,
+            )
+        )
+        f.truncate()
+
+
 def update_version(version: Sequence[str]):
     if len(version) == 0:
         # no argument passed => return the current version
@@ -50,6 +66,7 @@ def update_version(version: Sequence[str]):
         )
 
         update_version_strings(HERE.joinpath("src/carwatch/__init__.py"), new_version)
+        update_citation_version(HERE.joinpath("CITATION.cff"), new_version)
 
 
 def task_update_version():

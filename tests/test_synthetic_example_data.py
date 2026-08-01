@@ -1,4 +1,5 @@
 import warnings
+from pathlib import Path
 
 import carwatch as cw
 import pandas as pd
@@ -162,6 +163,31 @@ def test_synthetic_anomaly_controls_are_not_study_configuration(tmp_path):
             tmp_path / "invalid",
             study_config={"non_compliant_sample_count": 1},
         )
+
+
+def test_synthetic_data_is_reproducible_with_random_state(tmp_path):
+    first_root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "first",
+        n_participants=2,
+        random_state=42,
+        create_cortisol_data=True,
+    )
+    second_root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "second",
+        n_participants=2,
+        random_state=42,
+        create_cortisol_data=True,
+    )
+    relative_paths = [
+        *sorted(path.relative_to(first_root) for path in (first_root / "logs").rglob("*.csv")),
+        Path("manual_diary.csv"),
+        Path("issue_decisions.csv"),
+        Path("cortisol.csv"),
+    ]
+    for relative_path in relative_paths:
+        assert (first_root / relative_path).read_text() == (
+            second_root / relative_path
+        ).read_text()
 
 
 def test_synthetic_issue_counts_can_be_disabled(tmp_path):

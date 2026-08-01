@@ -57,7 +57,7 @@ class _SyntheticStudy:
     non_compliant_sample_count: int
     missing_awakening_time_count: int
     missing_sampling_time_count: int
-    seed: int
+    random_state: int
 
     @property
     def sample_count(self) -> int:
@@ -76,6 +76,7 @@ def generate_synthetic_study_data(
     non_compliant_sample_ratio: float = 0.10,
     missing_awakening_time_ratio: float = 0.01,
     missing_sampling_time_ratio: float = 0.02,
+    random_state: int | None = 20260101,
     create_cortisol_data: bool = False,
     overwrite: bool = False,
     validate: bool = True,
@@ -146,6 +147,10 @@ def generate_synthetic_study_data(
         ``missing_awakening_time_ratio`` for the configured sample schedule.
         Set any ratio to ``0`` to exclude that synthetic anomaly type. Counts
         are deterministically rounded to the nearest whole event.
+    random_state
+        Seed for all generated timings, event omissions, barcodes, and cortisol
+        values. The default keeps generated data fully reproducible. Pass
+        ``None`` to draw a new random seed for each generation.
     create_cortisol_data
         Also create ``cortisol.csv`` with one positional cortisol measurement
         per participant, canonical day, and sample position. CAR studies have
@@ -218,6 +223,7 @@ def generate_synthetic_study_data(
         missing_awakening_time_ratio=missing_awakening_time_ratio,
         missing_sampling_time_ratio=missing_sampling_time_ratio,
     )
+    study = replace(study, random_state=_resolve_random_state(random_state))
     participants = _participants(participant_count, prefix=study.participant_prefix)
     if not isinstance(create_cortisol_data, bool):
         raise TypeError("'create_cortisol_data' must be a boolean.")
@@ -286,18 +292,19 @@ def _parse_study_config(
         config = _decode_qr_config(study_config)
     else:
         raise TypeError("'study_config' must be a mapping or None.")
-    misplaced_anomaly_controls = {
+    misplaced_generation_controls = {
         "non_compliant_sample_count",
         "nonCompliantSampleCount",
         "missing_awakening_time_count",
         "missingAwakeningTimeCount",
         "missing_sampling_time_count",
         "missingSamplingTimeCount",
+        "seed",
     }.intersection(config)
-    if misplaced_anomaly_controls:
+    if misplaced_generation_controls:
         raise ValueError(
-            "Synthetic anomaly controls are function parameters, not study_config: "
-            f"{sorted(misplaced_anomaly_controls)}."
+            "Synthetic generation controls are function parameters, not study_config: "
+            f"{sorted(misplaced_generation_controls)}."
         )
 
     study_name = _as_non_empty_string(
@@ -368,7 +375,6 @@ def _parse_study_config(
         _config_value(config, "enable_manual_scan", "enableManualScan", "FM", default=False),
         "enable_manual_scan",
     )
-    seed = _as_int(_config_value(config, "seed", default=20260101), "seed", minimum=0)
     configured_participants = _config_value(
         config, "num_participants", "numParticipants", "NP", default=None
     )
@@ -415,7 +421,7 @@ def _parse_study_config(
             non_compliant_sample_count=0,
             missing_awakening_time_count=0,
             missing_sampling_time_count=0,
-            seed=seed,
+            random_state=0,
         ),
         participant_count,
     )
@@ -608,6 +614,13 @@ def _ratio_to_count(value: Any, *, name: str, total: int) -> int:
     return round(total * ratio)
 
 
+def _resolve_random_state(value: int | None) -> int:
+    """Return a validated seed, drawing one when non-determinism is requested."""
+    if value is None:
+        return int(np.random.SeedSequence().generate_state(1)[0])
+    return _as_int(value, "random_state", minimum=0)
+
+
 def _as_bool(value: Any, name: str) -> bool:
     if isinstance(value, bool):
         return value
@@ -725,7 +738,7 @@ def _non_compliant_keys(
         for registration_day in range(1, configuration.study_days + 1)
         for position in range(1, study.sample_count + 1)
     ]
-    rng = np.random.default_rng(study.seed + 10)
+    rng = np.random.default_rng(study.random_state + 10)
     selected = rng.choice(
         len(keys), size=study.non_compliant_sample_count, replace=False
     )
@@ -746,7 +759,7 @@ def _missing_event_keys(
         for day_key in day_keys
         for position in range(1, study.sample_count + 1)
     ]
-    awakening_rng = np.random.default_rng(study.seed + 20)
+    awakening_rng = np.random.default_rng(study.random_state + 20)
     awakening_days = {
         day_keys[index]
         for index in awakening_rng.choice(
@@ -754,7 +767,7 @@ def _missing_event_keys(
         )
     }
     missing_samples = {(*day_key, 1) for day_key in awakening_days}
-    sample_rng = np.random.default_rng(study.seed + 21)
+    sample_rng = np.random.default_rng(study.random_state + 21)
     additional_sample_keys = [key for key in sample_keys if key not in missing_samples]
     additional_count = study.missing_sampling_time_count - len(missing_samples)
     if additional_count:
@@ -853,7 +866,7 @@ def _write_study(
 ) -> None:
     logs_root = study_root / "logs"
     logs_root.mkdir(parents=True)
-    rng = np.random.default_rng(study.seed)
+    rng = np.random.default_rng(study.random_state)
     non_compliant = _non_compliant_keys(study, participants)
     missing_samples, missing_awakenings = _missing_event_keys(study, participants)
     diary_rows: list[dict[str, str]] = []
@@ -974,7 +987,7 @@ def _write_cortisol_data(
     participants: Sequence[str],
 ) -> None:
     """Write positional cortisol values with CAR or diurnal rhythms."""
-    rng = np.random.default_rng(study.seed + 30)
+    rng = np.random.default_rng(study.random_state + 30)
     rows: list[dict[str, object]] = []
     participant_baselines = {
         participant: float(rng.lognormal(mean=np.log(12.0), sigma=0.28))
@@ -1058,6 +1071,7 @@ def _write_readme(
 - Non-compliant samples: `{study.non_compliant_sample_count}`
 - Missing awakening events: `{study.missing_awakening_time_count}`
 - Missing barcode-scan events: `{study.missing_sampling_time_count}`
+- Random state: `{study.random_state}`
 
 Each `logs/<participant>` folder contains one participant-identifying CARWatch CSV per app day. Registration-only files contain `study_metadata` and no samples.
 

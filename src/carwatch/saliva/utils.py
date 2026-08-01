@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from datetime import datetime, time
 
 import numpy as np
@@ -15,12 +14,6 @@ __all__ = ["saliva_feature_wide_to_long", "sample_times_datetime_to_minute"]
 
 def saliva_feature_wide_to_long(data: pd.DataFrame, saliva_type: str) -> pd.DataFrame:
     """Convert wide saliva features into a feature-indexed long dataframe."""
-    warnings.warn(
-        "'saliva_feature_wide_to_long' is deprecated because it is a generic "
-        "dataframe reshaping helper.",
-        FutureWarning,
-        stacklevel=2,
-    )
     prefix = f"{saliva_type}_"
     columns = [column for column in data.columns if str(column).startswith(prefix)]
     if not columns:
@@ -36,12 +29,6 @@ def sample_times_datetime_to_minute(
     sample_times: pd.Series | pd.DataFrame,
 ) -> pd.Series | pd.DataFrame:
     """Convert datetime-like sampling times to minutes relative to the first sample."""
-    warnings.warn(
-        "'sample_times_datetime_to_minute' is deprecated; CARWatch feature "
-        "processing uses canonical 'time_min' values.",
-        FutureWarning,
-        stacklevel=2,
-    )
     if not isinstance(sample_times, pd.Series | pd.DataFrame):
         raise TypeError("Sample times must be a pandas Series or DataFrame.")
     is_series = isinstance(sample_times, pd.Series)

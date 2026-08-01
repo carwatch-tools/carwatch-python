@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -266,12 +265,6 @@ def standard_features(
     keep_index: bool = True,
 ) -> pd.DataFrame | dict[str, pd.DataFrame]:
     """Compute argument of maximum, mean, standard deviation, skew, and kurtosis."""
-    warnings.warn(
-        "'standard_features' is deprecated because it provides generic descriptive "
-        "statistics rather than CARWatch-specific processing.",
-        FutureWarning,
-        stacklevel=2,
-    )
     if not isinstance(saliva_type, str):
         return {
             current: standard_features(
@@ -312,12 +305,6 @@ def mean_se(
     remove_s0: bool = False,
 ) -> pd.DataFrame | dict[str, pd.DataFrame]:
     """Compute mean and standard error per saliva sample."""
-    warnings.warn(
-        "'mean_se' is deprecated because it provides generic aggregation rather "
-        "than CARWatch-specific processing.",
-        FutureWarning,
-        stacklevel=2,
-    )
     if not isinstance(saliva_type, str):
         return {
             current: mean_se(

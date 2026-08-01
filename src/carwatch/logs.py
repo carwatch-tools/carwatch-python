@@ -30,15 +30,12 @@ from carwatch.exceptions import SchemaError
 from carwatch.io._manual_diary import normalize_manual_diary
 
 __all__ = [
-    "extract_awakening_events_from_raw_logs",
-    "extract_awakening_events_from_summary",
     "extract_registration_schedule_from_raw_logs",
     "summarize_protocol",
     "convert_raw_logs_to_study_manager_summary",
     "interactive_conversion_issue_report",
     "load_conversion_issue_report",
     "extract_day_summary_from_summary",
-    "extract_sample_events_from_raw_logs",
     "extract_sample_events_from_summary",
     "filter_unresolved_issues",
 ]
@@ -1891,178 +1888,6 @@ def _registration_day_context(
     }
 
 
-def extract_sample_events_from_raw_logs(
-    raw_logs: pd.DataFrame,
-    *,
-    protocol_manifest: Sequence[Mapping] | None = None,
-    errors: str = "raise",
-) -> pd.DataFrame:
-    """Extract barcode scans from raw CARWatch log events.
-
-    This function returns event-level scans before they are reshaped into the
-    wide Study Manager representation. With registration metadata,
-    ``scheduled_sample`` is resolved through the active ordered ``saliva_ids``
-    configuration, while ``recorded_sample`` preserves the sample recorded by
-    the app. The two values may differ after a tube swap or app error.
-
-    Parameters
-    ----------
-    raw_logs
-        Event dataframe returned by :func:`carwatch.io.load_raw_logs`.
-    protocol_manifest
-        Optional ordered registration configurations, using the same format as
-        :func:`convert_raw_logs_to_study_manager_summary`.
-    errors
-        ``"raise"`` stops on unresolved registration or scan anomalies;
-        ``"warn"`` returns usable events and emits warnings.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per usable ``barcode_scanned`` event. Output includes
-        participant, collection date and time, registration,
-        ``study_name``, registration day, canonical day, expected and scanned
-        day values, scheduled and recorded sample IDs, one-based
-        ``sample_position``, mismatch flags, and source file.
-
-    Notes
-    -----
-    This raw-event view is useful for forensic inspection. For one row per
-    expected protocol position, including missing samples, first convert the
-    logs and use :func:`extract_sample_events_from_summary`.
-
-    """
-    warnings.warn(
-        "'extract_sample_events_from_raw_logs' is deprecated; convert the raw "
-        "logs and use 'extract_sample_events_from_summary' so issue decisions "
-        "are represented.",
-        FutureWarning,
-        stacklevel=2,
-    )
-    raw_logs = _normalize_raw_logs(raw_logs)
-    if has_registration_metadata(raw_logs):
-        model = build_registration_model(
-            raw_logs,
-            protocol_manifest=protocol_manifest,
-            errors=errors,
-        )
-        scans = _registration_scans(
-            model.events,
-            schedule=model.schedule,
-            protocol=model.protocol,
-            errors=errors,
-        )
-        if scans.empty:
-            return pd.DataFrame(
-                columns=[
-                    "participant",
-                    "date",
-                    "sampling_time",
-                    "registration",
-                    "study_name",
-                    "registration_day",
-                    "day",
-                    "day_expected",
-                    "day_scanned",
-                    "scheduled_sample",
-                    "sample_position",
-                    "recorded_sample",
-                    "sampling_event_recorded",
-                    "sample_mismatch",
-                    "source_file",
-                ]
-            )
-        scans["date"] = scans["sampling_time"].dt.normalize()
-        scans["sampling_event_recorded"] = True
-        scans["sample_mismatch"] = scans["scheduled_sample"].ne(
-            scans["recorded_sample"]
-        )
-        return scans[
-            [
-                "participant",
-                "date",
-                "sampling_time",
-                "registration",
-                "study_name",
-                "registration_day",
-                "day",
-                "day_expected",
-                "day_scanned",
-                "scheduled_sample",
-                "sample_position",
-                "recorded_sample",
-                "sampling_event_recorded",
-                "sample_mismatch",
-                "source_file",
-            ]
-        ].reset_index(drop=True)
-    raise SchemaError(
-        "Raw sample extraction requires usable 'study_metadata' registration "
-        "events. Metadata-free legacy extraction is no longer supported."
-    )
-
-
-def extract_awakening_events_from_raw_logs(raw_logs: pd.DataFrame) -> pd.DataFrame:
-    """Extract one app-reported awakening event per participant and date.
-
-    The first ``spontaneous_awakening`` or ``alarm_stop`` event on each day is
-    returned, matching the Study Manager processing logic. Manual diary patches
-    are not represented because this function operates on raw events.
-
-    Parameters
-    ----------
-    raw_logs
-        Event dataframe returned by :func:`carwatch.io.load_raw_logs`.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Columns ``participant``, ``date``, ``awakening_time``, and
-        ``awakening_type``. Types are ``"spontaneous_awakening"`` for the
-        corresponding raw app event and ``"alarm"`` for ``alarm_stop``.
-
-    Notes
-    -----
-    Dates are raw file/collection dates rather than reconstructed canonical
-    study days. Use :func:`extract_day_summary_from_summary` after conversion
-    when registration-aware days or manual patches are required.
-
-    """
-    warnings.warn(
-        "'extract_awakening_events_from_raw_logs' is deprecated; convert the raw "
-        "logs and use 'extract_day_summary_from_summary' so canonical days and "
-        "manual patches are represented.",
-        FutureWarning,
-        stacklevel=2,
-    )
-    raw_logs = _normalize_raw_logs(raw_logs)
-    candidate = raw_logs.loc[
-        raw_logs["action"].isin(["spontaneous_awakening", "alarm_stop"])
-    ].copy()
-    if candidate.empty:
-        return pd.DataFrame(
-            columns=["participant", "date", "awakening_time", "awakening_type"]
-        )
-
-    candidate = candidate.sort_values(
-        ["participant", "date", "timestamp"],
-        kind="stable",
-        na_position="last",
-    )
-    candidate = candidate.drop_duplicates(["participant", "date"], keep="first")
-    candidate["awakening_type"] = candidate["action"].map(
-        {
-            "spontaneous_awakening": "spontaneous_awakening",
-            "alarm_stop": "alarm",
-        }
-    )
-    result = candidate.rename(columns={"timestamp": "awakening_time"})[
-        ["participant", "date", "awakening_time", "awakening_type"]
-    ].reset_index(drop=True)
-    result["awakening_time"] = result["awakening_time"].dt.floor("s")
-    return result
-
-
 def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
     """Convert a wide Study Manager summary to one row per expected sample.
 
@@ -2286,34 +2111,6 @@ def extract_sample_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
     for column in ["sample_compliant"]:
         result[column] = pd.array(result[column], dtype="boolean")
     return result
-
-
-def extract_awakening_events_from_summary(summary: pd.DataFrame) -> pd.DataFrame:
-    """Extract the awakening columns from a canonical day summary.
-
-    This convenience function is equivalent to selecting ``date``,
-    ``awakening_time``, and ``awakening_type`` from
-    :func:`extract_day_summary_from_summary`.
-
-    Parameters
-    ----------
-    summary
-        Canonical wide Study Manager summary.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Awakening information indexed by ``participant`` and canonical ``day``.
-
-    """
-    warnings.warn(
-        "'extract_awakening_events_from_summary' is deprecated; use "
-        "'extract_day_summary_from_summary' and select the awakening columns.",
-        FutureWarning,
-        stacklevel=2,
-    )
-    day_summary = extract_day_summary_from_summary(summary)
-    return day_summary[["date", "awakening_time", "awakening_type"]].copy()
 
 
 def extract_day_summary_from_summary(summary: pd.DataFrame) -> pd.DataFrame:

@@ -517,41 +517,6 @@ def test_non_monotonic_source_order_is_warning_only(tmp_path):
     assert data["timestamp_ms"].tolist() == [1747282410799, 1747282435999]
 
 
-def test_extract_sample_events_from_raw_logs_marks_swapped_tube(tmp_path):
-    path = tmp_path / "carwatch_logs_02.csv"
-    path.write_text(_with_registration_metadata(CURRENT_LOG))
-
-    with pytest.warns(FutureWarning, match="deprecated"):
-        samples = cw.logs.extract_sample_events_from_raw_logs(cw.io.load_raw_logs(path))
-
-    assert samples["scheduled_sample"].tolist() == ["B1", "B2"]
-    assert samples["recorded_sample"].tolist() == ["B1", "B3"]
-    assert samples.loc[0, "sampling_time"].microsecond == 0
-    assert samples["sampling_event_recorded"].tolist() == [True, True]
-    assert samples["sample_mismatch"].tolist() == [False, True]
-    assert "barcode" not in samples
-    assert "study" not in samples
-    assert "event_index" not in samples
-
-
-def test_extract_awakening_events_from_raw_logs_uses_first_event(tmp_path):
-    content = (
-        '1747282400000;local;alarm_stop;{"id":0}\n'
-        '1747282410799;local;spontaneous_awakening;{"id":0}\n'
-    )
-    path = tmp_path / "carwatch_logs_02.csv"
-    path.write_text(content)
-
-    awakening = cw.logs.extract_awakening_events_from_raw_logs(
-        cw.io.load_raw_logs(path)
-    )
-
-    assert len(awakening) == 1
-    assert awakening.loc[0, "awakening_type"] == "alarm"
-    assert awakening.loc[0, "awakening_time"].microsecond == 0
-    assert "study" not in awakening
-
-
 def test_convert_raw_logs_to_summary_preserves_swaps(tmp_path):
     path = tmp_path / "carwatch_logs_02.csv"
     path.write_text(_with_registration_metadata(CURRENT_LOG))
@@ -3223,8 +3188,3 @@ def test_metadata_free_conversion_report_is_not_supported(tmp_path):
             cw.io.load_raw_logs(path),
             create_report=True,
         )
-
-
-def test_extractors_validate_input_schema():
-    with pytest.raises(SchemaError):
-        cw.logs.extract_sample_events_from_raw_logs(pd.DataFrame({"action": []}))

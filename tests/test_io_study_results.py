@@ -285,23 +285,6 @@ def test_extract_day_summary_from_summary_returns_one_row_per_day(tmp_path):
     assert day_summary.loc[("02", "D1"), "mismatch_summary"] == "B2->B3;B3->B2"
 
 
-def test_extract_awakening_events_from_summary_returns_awakening_fields(tmp_path):
-    result = cw.io.load_study_manager_export(_write_csv(tmp_path))
-
-    awakening = cw.logs.extract_awakening_events_from_summary(result)
-
-    assert awakening.index.names == ["participant", "day"]
-    assert awakening.columns.tolist() == [
-        "date",
-        "awakening_time",
-        "awakening_type",
-    ]
-    assert (
-        awakening.loc[("02", "D1"), "awakening_type"]
-        == "spontaneous_awakening"
-    )
-
-
 def test_extract_sample_events_from_summary_derives_sample_fields(tmp_path):
     result = cw.io.load_study_manager_export(_write_csv(tmp_path))
 
@@ -352,15 +335,9 @@ def test_load_study_manager_export_supports_multiple_days_and_ignores_google_fit
 study,VP_01,2025-05-15,06:00:00,05:59:00,self-report,06:00:30,0001,S1,2025-05-16,07:00:00,alarm,07:01:00,0002,S1
 """
     result = cw.io.load_study_manager_export(_write_csv(tmp_path, content))
-    awakening = cw.logs.extract_awakening_events_from_summary(result)
-
     assert result.columns.get_level_values("day").unique().tolist() == ["D1", "D2"]
     assert "awakening_time_google_fit" not in result.columns.get_level_values(
         "variable"
-    )
-    assert awakening.index.tolist() == [("VP_01", "D1"), ("VP_01", "D2")]
-    assert awakening.loc[("VP_01", "D2"), "awakening_time"] == pd.Timestamp(
-        "2025-05-16 07:00:00", tz="Europe/Berlin"
     )
 
 

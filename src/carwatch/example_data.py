@@ -54,6 +54,9 @@ class _SyntheticStudy:
     check_duplicates: bool
     enable_manual_scan: bool
     registrations: tuple[_Registration, ...]
+    non_compliant_sample_count: int
+    missing_awakening_time_count: int
+    missing_sampling_time_count: int
     seed: int
 
     @property
@@ -110,6 +113,18 @@ def generate_synthetic_study_data(
         ``has_evening_sample`` (``hasEveningSample``/``E``),
         ``check_duplicates`` (``checkDuplicates``/``FD``), and
         ``enable_manual_scan`` (``enableManualScan``/``FM``).
+
+        Synthetic-data controls use exact counts: ``non_compliant_sample_count``
+        (``nonCompliantSampleCount``), ``missing_awakening_time_count``
+        (``missingAwakeningTimeCount``), and
+        ``missing_sampling_time_count`` (``missingSamplingTimeCount``). The
+        latter is the total number of omitted barcode-scan events. Each omitted
+        awakening event also omits its first relative barcode scan so it can be
+        resolved through the conversion report; therefore
+        ``missing_sampling_time_count`` must be at least
+        ``missing_awakening_time_count``. When omitted, the generator retains the small
+        deterministic default proportions: 10% non-compliant samples and
+        approximately 1% and 2% missing awakening and sampling events.
 
         ``registrations`` optionally supplies a list of dictionaries with
         ``study_name``, ``study_days``, ``registration_date``, optional
@@ -347,6 +362,58 @@ def _parse_study_config(
         ),
         sample_count=len(relative_intervals) + len(absolute_times),
     )
+    canonical_day_count = sum(registration.study_days for registration in registrations)
+    expected_sample_count = participant_count * canonical_day_count * (
+        len(relative_intervals) + len(absolute_times)
+    )
+    expected_day_count = participant_count * canonical_day_count
+    non_compliant_sample_count = _resolve_event_count(
+        _config_value(
+            config,
+            "non_compliant_sample_count",
+            "nonCompliantSampleCount",
+            default=None,
+        ),
+        name="non_compliant_sample_count",
+        default=round(expected_sample_count * 0.10),
+        maximum=expected_sample_count,
+    )
+    missing_awakening_time_count = _resolve_event_count(
+        _config_value(
+            config,
+            "missing_awakening_time_count",
+            "missingAwakeningTimeCount",
+            default=None,
+        ),
+        name="missing_awakening_time_count",
+        default=min(max(1, round(expected_day_count * 0.01)), max(expected_day_count - 1, 0)),
+        maximum=expected_day_count,
+    )
+    missing_sampling_time_count = _resolve_event_count(
+        _config_value(
+            config,
+            "missing_sampling_time_count",
+            "missingSamplingTimeCount",
+            default=None,
+        ),
+        name="missing_sampling_time_count",
+        default=min(
+            missing_awakening_time_count
+            + max(1, round(expected_day_count * 0.02)),
+            expected_sample_count,
+        ),
+        maximum=expected_sample_count,
+    )
+    if missing_awakening_time_count and not relative_intervals:
+        raise ValueError(
+            "'missing_awakening_time_count' requires at least one relative saliva distance."
+        )
+    if missing_sampling_time_count < missing_awakening_time_count:
+        raise ValueError(
+            "'missing_sampling_time_count' must be at least "
+            "'missing_awakening_time_count' because each omitted awakening event "
+            "requires one missing relative scan."
+        )
     filename_token = _filename_token(
         _config_value(config, "filename_token", default=study_name)
     )
@@ -372,6 +439,9 @@ def _parse_study_config(
             check_duplicates=check_duplicates,
             enable_manual_scan=enable_manual_scan,
             registrations=registrations,
+            non_compliant_sample_count=non_compliant_sample_count,
+            missing_awakening_time_count=missing_awakening_time_count,
+            missing_sampling_time_count=missing_sampling_time_count,
             seed=seed,
         ),
         participant_count,
@@ -512,6 +582,20 @@ def _as_int(value: Any, name: str, *, minimum: int) -> int:
     return value
 
 
+def _resolve_event_count(
+    value: Any,
+    *,
+    name: str,
+    default: int,
+    maximum: int,
+) -> int:
+    """Resolve an optional exact synthetic-data event count."""
+    count = default if value is None else _as_int(value, name, minimum=0)
+    if count > maximum:
+        raise ValueError(f"'{name}' cannot exceed {maximum} for this study configuration.")
+    return count
+
+
 def _as_bool(value: Any, name: str) -> bool:
     if isinstance(value, bool):
         return value
@@ -630,11 +714,13 @@ def _non_compliant_keys(
         for position in range(1, study.sample_count + 1)
     ]
     rng = np.random.default_rng(study.seed + 10)
-    selected = rng.choice(len(keys), size=round(len(keys) * 0.10), replace=False)
+    selected = rng.choice(
+        len(keys), size=study.non_compliant_sample_count, replace=False
+    )
     return {keys[index] for index in selected}
 
 
-def _missing_sample_keys(
+def _missing_event_keys(
     study: _SyntheticStudy, participants: Sequence[str]
 ) -> tuple[set[tuple[str, int, int, int]], set[tuple[str, int, int]]]:
     day_keys = [
@@ -643,23 +729,31 @@ def _missing_sample_keys(
         for registration, configuration in enumerate(study.registrations, start=1)
         for registration_day in range(1, configuration.study_days + 1)
     ]
-    rng = np.random.default_rng(study.seed + 20)
-    awakening_count = min(max(1, round(len(day_keys) * 0.01)), len(day_keys) - 1)
+    sample_keys = [
+        (*day_key, position)
+        for day_key in day_keys
+        for position in range(1, study.sample_count + 1)
+    ]
+    awakening_rng = np.random.default_rng(study.seed + 20)
     awakening_days = {
         day_keys[index]
-        for index in rng.choice(len(day_keys), size=awakening_count, replace=False)
+        for index in awakening_rng.choice(
+            len(day_keys), size=study.missing_awakening_time_count, replace=False
+        )
     }
-    remaining_days = [key for key in day_keys if key not in awakening_days]
-    sample_day_count = min(
-        max(1, round(len(day_keys) * 0.02)), len(remaining_days)
-    )
-    sample_days = {
-        remaining_days[index]
-        for index in rng.choice(len(remaining_days), size=sample_day_count, replace=False)
-    }
-    missing_samples = {(*key, 1) for key in awakening_days} | {
-        (*key, int(rng.integers(1, study.sample_count + 1))) for key in sample_days
-    }
+    missing_samples = {(*day_key, 1) for day_key in awakening_days}
+    sample_rng = np.random.default_rng(study.seed + 21)
+    additional_sample_keys = [key for key in sample_keys if key not in missing_samples]
+    additional_count = study.missing_sampling_time_count - len(missing_samples)
+    if additional_count:
+        missing_samples.update(
+            additional_sample_keys[index]
+            for index in sample_rng.choice(
+                len(additional_sample_keys),
+                size=additional_count,
+                replace=False,
+            )
+        )
     return missing_samples, awakening_days
 
 
@@ -749,7 +843,7 @@ def _write_study(
     logs_root.mkdir(parents=True)
     rng = np.random.default_rng(study.seed)
     non_compliant = _non_compliant_keys(study, participants)
-    missing_samples, missing_awakenings = _missing_sample_keys(study, participants)
+    missing_samples, missing_awakenings = _missing_event_keys(study, participants)
     diary_rows: list[dict[str, str]] = []
 
     for participant in participants:
@@ -949,8 +1043,9 @@ def _write_readme(
 - Registrations: `{", ".join(registration.study_name for registration in study.registrations)}`
 - Registered tubes: `{", ".join(_sample_ids(study, study.registrations[0]))}`
 - Schedule: `{schedule}` (`int` values are relative intervals in minutes; strings are fixed local clock times)
-- Compliance: exactly 90% of expected samples are compliant after diary patches
-- Intentional first-pass issues: a small deterministic subset of missing barcode scans, including some days with a missing awakening event
+- Non-compliant samples: `{study.non_compliant_sample_count}`
+- Missing awakening events: `{study.missing_awakening_time_count}`
+- Missing barcode-scan events: `{study.missing_sampling_time_count}`
 
 Each `logs/<participant>` folder contains one participant-identifying CARWatch CSV per app day. Registration-only files contain `study_metadata` and no samples.
 
@@ -1033,8 +1128,17 @@ def _write_issue_decisions(
     found_codes = set(issues.index.get_level_values("code"))
     if not found_codes.issubset(allowed_codes):
         raise RuntimeError(f"Unexpected first-pass issue codes: {found_codes}.")
-    if "missing_scheduled_sample_event" not in found_codes:
-        raise RuntimeError("Synthetic study contains no patchable missing samples.")
+    issue_counts = issues.groupby(level="code", sort=False).size().to_dict()
+    expected_issue_counts = {
+        "missing_awakening_time": study.missing_awakening_time_count,
+        "missing_scheduled_sample_event": study.missing_sampling_time_count,
+    }
+    for code, expected_count in expected_issue_counts.items():
+        if issue_counts.get(code, 0) != expected_count:
+            raise RuntimeError(
+                f"Expected {expected_count} {code!r} issues, found "
+                f"{issue_counts.get(code, 0)}."
+            )
     final, final_report = logs.convert_raw_logs_to_study_manager_summary(
         raw_logs,
         errors="raise",

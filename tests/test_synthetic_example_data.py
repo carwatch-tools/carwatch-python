@@ -119,6 +119,61 @@ def test_defaults_match_study_manager_conventions(tmp_path):
     assert schedule["day"].unique().tolist() == ["D1", "D2", "D3", "D4"]
 
 
+def test_synthetic_issue_and_compliance_counts_are_configurable(tmp_path):
+    root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "configured_counts",
+        n_participants=2,
+        study_config={
+            "non_compliant_sample_count": 5,
+            "missing_awakening_time_count": 2,
+            "missing_sampling_time_count": 3,
+        },
+    )
+    folders = {path.name: path for path in (root / "logs").iterdir()}
+    raw_logs = cw.io.load_raw_logs_from_participant_folders(folders)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True
+        )
+
+    issue_counts = report["issues"].groupby(level="code").size().to_dict()
+    assert issue_counts == {
+        "missing_awakening_time": 2,
+        "missing_scheduled_sample_event": 3,
+    }
+    final = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=cw.logs.load_conversion_issue_report(
+            root / "issue_decisions.csv"
+        ),
+        manual_diary=cw.io.load_manual_diary(root / "manual_diary.csv"),
+    )
+    samples = cw.logs.extract_sample_events_from_summary(final)
+    assert samples["sample_compliant"].eq(False).sum() == 5
+    assert samples["sampling_time_source"].eq("manual_diary").sum() == 3
+
+
+def test_synthetic_issue_counts_can_be_disabled(tmp_path):
+    root = cw.example_data.generate_synthetic_study_data(
+        tmp_path / "complete",
+        n_participants=1,
+        study_config={
+            "non_compliant_sample_count": 0,
+            "missing_awakening_time_count": 0,
+            "missing_sampling_time_count": 0,
+        },
+    )
+    folders = {path.name: path for path in (root / "logs").iterdir()}
+    raw_logs = cw.io.load_raw_logs_from_participant_folders(folders)
+    final, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs, errors="raise", create_report=True
+    )
+    assert report["issues"].empty
+    assert cw.logs.extract_sample_events_from_summary(final)["sample_compliant"].eq(True).all()
+
+
 def test_qr_style_configuration_aliases_and_registration_ids(tmp_path):
     root = cw.example_data.generate_synthetic_study_data(
         tmp_path / "qr",

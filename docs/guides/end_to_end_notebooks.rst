@@ -1,19 +1,18 @@
 End-to-end notebooks
 ====================
 
-The repository includes complete synthetic teaching workflows in the
-``examples`` directory. Unlike the task-focused example gallery, these
-notebooks retain intermediate tables and explain the sequence of an entire
-analysis. They generate their own ignored local data below
-``playground/data/example_studies``.
+The repository includes complete teaching workflows in the ``examples``
+directory. Unlike the task-focused example gallery, these notebooks retain
+intermediate tables and explain the sequence of an entire analysis. They use
+ignored local example data below ``playground/data/example_studies``.
 
 Conventional or interactive log processing
 ------------------------------------------
 
 ``CARWatch_Log_Processing.ipynb``
-    Generates a synthetic study, imports participant folders, creates the
-    first conversion report, exports and reloads CSV decisions, applies the
-    manual diary, and saves final Study Results.
+    Imports participant folders, creates the first conversion report, exports
+    and reloads CSV decisions, applies the manual diary, and saves final Study
+    Results.
 
 ``Synthetic_Study_Interactive_Log_Processing.ipynb``
     Covers the same workflow through the optional notebook issue editor. Run

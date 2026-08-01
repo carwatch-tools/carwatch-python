@@ -65,6 +65,13 @@ applies current decisions in warning mode, hides resolved or superseded rows,
 and exposes any remaining downstream issue. The final conversion is always a
 separate strict call using ``editor.decisions``.
 
+.. figure:: ../images/conversion_issue_editor.png
+    :alt: Interactive conversion-issue editor with an issue grid and decision panel
+    :width: 100%
+
+    The Jupyter editor displays the prioritized issue queue beside the selected
+    issue's proposal, valid decision controls, and complete provenance.
+
 .. code-block:: python
 
     from IPython.display import display

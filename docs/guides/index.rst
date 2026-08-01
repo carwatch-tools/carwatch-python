@@ -15,6 +15,5 @@ User Guides
     compliance
     saliva_features
     visual_quality_control
-    synthetic_studies
     end_to_end_notebooks
     troubleshooting

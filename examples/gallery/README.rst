@@ -1,6 +1,6 @@
-CARWatch examples
-=================
+CARWatch example gallery
+========================
 
-Short, executable examples for individual CARWatch tasks. Each example creates
-small deterministic synthetic data in the local temporary directory and does
-not require study data.
+Follow the research workflow from raw app logs through conversion review,
+quality control, laboratory merging, and feature calculation. The examples use
+small local data only so that they run without study data.

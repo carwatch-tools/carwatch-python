@@ -1,9 +1,9 @@
-"""Generate a reproducible CARWatch training study.
-====================================================
+"""Generate local CARWatch example data.
+========================================
 
 Create local raw logs, a wide manual diary, an editable issue report, and
-positional cortisol measurements. This is useful for training, notebook
-prototyping, and reproducible tests without sharing participant data.
+positional cortisol measurements for examples, notebook prototyping, and
+reproducible tests without sharing participant data.
 """
 
 # %%

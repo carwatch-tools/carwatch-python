@@ -7,6 +7,8 @@ preserving raw-log provenance.
 """
 
 # %%
+# The first pass creates an advisory issue report. Write it to CSV, reload the
+# decisions, and submit them with the manual diary in a separate strict pass.
 from pathlib import Path
 import tempfile
 import warnings

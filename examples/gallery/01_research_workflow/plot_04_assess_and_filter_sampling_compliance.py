@@ -6,6 +6,8 @@ results dataframe and preserves the original audit-ready Study Results.
 """
 
 # %%
+# Convert the study with compliance assessment, inspect the cohort summary, and
+# create a separate analysis-ready copy that excludes non-compliant days.
 from pathlib import Path
 import tempfile
 

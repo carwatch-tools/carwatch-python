@@ -8,6 +8,8 @@ registration were missing from a participant's logs.
 """
 
 # %%
+# Define two registration configurations and an explicit protocol manifest so
+# their canonical order remains known even if one registration is absent.
 from pathlib import Path
 import tempfile
 

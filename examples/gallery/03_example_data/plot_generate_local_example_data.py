@@ -7,6 +7,8 @@ reproducible tests without sharing participant data.
 """
 
 # %%
+# Create a deterministic local dataset containing logs, a manual diary, issue
+# decisions, and positional cortisol measurements for use in examples or tests.
 from pathlib import Path
 import tempfile
 

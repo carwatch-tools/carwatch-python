@@ -7,6 +7,8 @@ before reconstructing the study.
 """
 
 # %%
+# Create a small local example study, then load its participant folders. The
+# source audit reports which files were selected and why.
 from pathlib import Path
 import tempfile
 

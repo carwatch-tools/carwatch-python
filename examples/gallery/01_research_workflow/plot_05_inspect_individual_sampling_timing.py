@@ -7,6 +7,8 @@ or schedule fallback.
 """
 
 # %%
+# Select a participant-day with a non-compliant sample and inspect its observed
+# timing against the protocol and app-updated targets.
 from pathlib import Path
 import tempfile
 

@@ -7,6 +7,8 @@ upstream decisions and reveal only remaining work.
 """
 
 # %%
+# Build the same first-pass issue queue and create its optional Jupyter editor.
+# Display the returned widget in a notebook to edit and refresh decisions.
 from pathlib import Path
 import tempfile
 import warnings

@@ -7,6 +7,8 @@ registration schedule and remains valid when tube IDs are reused.
 """
 
 # %%
+# Load position-indexed laboratory values and resolve each position through the
+# registration-aware Study Results before inspecting the merged sample fields.
 from pathlib import Path
 import tempfile
 

@@ -7,6 +7,8 @@ non-increasing time series instead of using nominal sample times.
 """
 
 # %%
+# Merge cortisol measurements, then calculate response features from actual
+# collection times rather than nominal protocol positions.
 from pathlib import Path
 import tempfile
 

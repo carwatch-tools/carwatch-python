@@ -2,6 +2,7 @@ import warnings
 
 import carwatch as cw
 import pandas as pd
+import pytest
 
 
 _DIURNAL_CONFIG = {
@@ -24,6 +25,8 @@ def test_generate_synthetic_study_is_loadable_and_patchable(tmp_path):
         tmp_path / "diurnal_4day_mixed",
         n_participants=2,
         study_config=_DIURNAL_CONFIG,
+        missing_awakening_time_ratio=0.25,
+        missing_sampling_time_ratio=0.25,
         create_cortisol_data=True,
     )
 
@@ -119,15 +122,13 @@ def test_defaults_match_study_manager_conventions(tmp_path):
     assert schedule["day"].unique().tolist() == ["D1", "D2", "D3", "D4"]
 
 
-def test_synthetic_issue_and_compliance_counts_are_configurable(tmp_path):
+def test_synthetic_issue_and_compliance_ratios_are_configurable(tmp_path):
     root = cw.example_data.generate_synthetic_study_data(
         tmp_path / "configured_counts",
         n_participants=2,
-        study_config={
-            "non_compliant_sample_count": 5,
-            "missing_awakening_time_count": 2,
-            "missing_sampling_time_count": 3,
-        },
+        non_compliant_sample_ratio=5 / 32,
+        missing_awakening_time_ratio=2 / 8,
+        missing_sampling_time_ratio=3 / 32,
     )
     folders = {path.name: path for path in (root / "logs").iterdir()}
     raw_logs = cw.io.load_raw_logs_from_participant_folders(folders)
@@ -155,15 +156,21 @@ def test_synthetic_issue_and_compliance_counts_are_configurable(tmp_path):
     assert samples["sampling_time_source"].eq("manual_diary").sum() == 3
 
 
+def test_synthetic_anomaly_controls_are_not_study_configuration(tmp_path):
+    with pytest.raises(ValueError, match="function parameters"):
+        cw.example_data.generate_synthetic_study_data(
+            tmp_path / "invalid",
+            study_config={"non_compliant_sample_count": 1},
+        )
+
+
 def test_synthetic_issue_counts_can_be_disabled(tmp_path):
     root = cw.example_data.generate_synthetic_study_data(
         tmp_path / "complete",
         n_participants=1,
-        study_config={
-            "non_compliant_sample_count": 0,
-            "missing_awakening_time_count": 0,
-            "missing_sampling_time_count": 0,
-        },
+        non_compliant_sample_ratio=0,
+        missing_awakening_time_ratio=0,
+        missing_sampling_time_ratio=0,
     )
     folders = {path.name: path for path in (root / "logs").iterdir()}
     raw_logs = cw.io.load_raw_logs_from_participant_folders(folders)

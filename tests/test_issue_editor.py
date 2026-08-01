@@ -14,6 +14,8 @@ def _editor_data(tmp_path):
     root = cw.example_data.generate_synthetic_study_data(
         tmp_path / "study",
         n_participants=1,
+        missing_awakening_time_ratio=0.25,
+        missing_sampling_time_ratio=0.25,
         validate=False,
     )
     folders = {path.name: path for path in (root / "logs").iterdir()}

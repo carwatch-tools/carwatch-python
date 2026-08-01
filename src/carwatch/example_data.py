@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import shutil
 from typing import Any, Mapping, Sequence
@@ -73,6 +73,9 @@ def generate_synthetic_study_data(
     *,
     study_config: Mapping[str, Any] | str | None = None,
     n_participants: int | None = None,
+    non_compliant_sample_ratio: float = 0.10,
+    missing_awakening_time_ratio: float = 0.01,
+    missing_sampling_time_ratio: float = 0.02,
     create_cortisol_data: bool = False,
     overwrite: bool = False,
     validate: bool = True,
@@ -90,9 +93,9 @@ def generate_synthetic_study_data(
     The output directory contains ``logs/<participant>`` folders with one
     valid CARWatch CSV per app day, including registration-only days,
     ``manual_diary.csv``, ``issue_decisions.csv``, and a local README. The
-    data include exactly 90% compliant expected samples after second-pass
-    diary patches. A small deterministic subset of missing scans and awakening
-    events demonstrates the conversion report and manual-diary workflow.
+    data include configurable non-compliant samples and missing scans or
+    awakening events, demonstrating the conversion report and manual-diary
+    workflow.
 
     Parameters
     ----------
@@ -114,18 +117,6 @@ def generate_synthetic_study_data(
         ``check_duplicates`` (``checkDuplicates``/``FD``), and
         ``enable_manual_scan`` (``enableManualScan``/``FM``).
 
-        Synthetic-data controls use exact counts: ``non_compliant_sample_count``
-        (``nonCompliantSampleCount``), ``missing_awakening_time_count``
-        (``missingAwakeningTimeCount``), and
-        ``missing_sampling_time_count`` (``missingSamplingTimeCount``). The
-        latter is the total number of omitted barcode-scan events. Each omitted
-        awakening event also omits its first relative barcode scan so it can be
-        resolved through the conversion report; therefore
-        ``missing_sampling_time_count`` must be at least
-        ``missing_awakening_time_count``. When omitted, the generator retains the small
-        deterministic default proportions: 10% non-compliant samples and
-        approximately 1% and 2% missing awakening and sampling events.
-
         ``registrations`` optionally supplies a list of dictionaries with
         ``study_name``, ``study_days``, ``registration_date``, optional
         ``collection_dates``, optional ordered ``saliva_ids``, and optional
@@ -141,6 +132,20 @@ def generate_synthetic_study_data(
         Number of participants. Overrides ``num_participants`` in
         ``study_config``. If neither is supplied, the default is 80. Smaller
         values are useful in unit tests and continuous integration.
+    non_compliant_sample_ratio
+        Proportion of all expected samples with deliberately non-compliant
+        timing. ``0.10`` produces approximately 10% non-compliant samples.
+    missing_awakening_time_ratio
+        Proportion of all participant-days with no raw awakening event. Each
+        selected day also has its first relative scan omitted, so the
+        conversion report contains a patchable awakening-time issue.
+    missing_sampling_time_ratio
+        Proportion of all expected samples with no raw barcode scan. This is
+        the total missing-scan proportion, including scans omitted for missing
+        awakening-time issues. It must therefore be large enough to cover
+        ``missing_awakening_time_ratio`` for the configured sample schedule.
+        Set any ratio to ``0`` to exclude that synthetic anomaly type. Counts
+        are deterministically rounded to the nearest whole event.
     create_cortisol_data
         Also create ``cortisol.csv`` with one positional cortisol measurement
         per participant, canonical day, and sample position. CAR studies have
@@ -206,6 +211,13 @@ def generate_synthetic_study_data(
 
     """
     study, participant_count = _parse_study_config(study_config, n_participants)
+    study = _with_synthetic_event_counts(
+        study,
+        participant_count=participant_count,
+        non_compliant_sample_ratio=non_compliant_sample_ratio,
+        missing_awakening_time_ratio=missing_awakening_time_ratio,
+        missing_sampling_time_ratio=missing_sampling_time_ratio,
+    )
     participants = _participants(participant_count, prefix=study.participant_prefix)
     if not isinstance(create_cortisol_data, bool):
         raise TypeError("'create_cortisol_data' must be a boolean.")
@@ -274,6 +286,19 @@ def _parse_study_config(
         config = _decode_qr_config(study_config)
     else:
         raise TypeError("'study_config' must be a mapping or None.")
+    misplaced_anomaly_controls = {
+        "non_compliant_sample_count",
+        "nonCompliantSampleCount",
+        "missing_awakening_time_count",
+        "missingAwakeningTimeCount",
+        "missing_sampling_time_count",
+        "missingSamplingTimeCount",
+    }.intersection(config)
+    if misplaced_anomaly_controls:
+        raise ValueError(
+            "Synthetic anomaly controls are function parameters, not study_config: "
+            f"{sorted(misplaced_anomaly_controls)}."
+        )
 
     study_name = _as_non_empty_string(
         _config_value(config, "study_name", "studyName", "N", default="SyntheticStudy"),
@@ -362,58 +387,6 @@ def _parse_study_config(
         ),
         sample_count=len(relative_intervals) + len(absolute_times),
     )
-    canonical_day_count = sum(registration.study_days for registration in registrations)
-    expected_sample_count = participant_count * canonical_day_count * (
-        len(relative_intervals) + len(absolute_times)
-    )
-    expected_day_count = participant_count * canonical_day_count
-    non_compliant_sample_count = _resolve_event_count(
-        _config_value(
-            config,
-            "non_compliant_sample_count",
-            "nonCompliantSampleCount",
-            default=None,
-        ),
-        name="non_compliant_sample_count",
-        default=round(expected_sample_count * 0.10),
-        maximum=expected_sample_count,
-    )
-    missing_awakening_time_count = _resolve_event_count(
-        _config_value(
-            config,
-            "missing_awakening_time_count",
-            "missingAwakeningTimeCount",
-            default=None,
-        ),
-        name="missing_awakening_time_count",
-        default=min(max(1, round(expected_day_count * 0.01)), max(expected_day_count - 1, 0)),
-        maximum=expected_day_count,
-    )
-    missing_sampling_time_count = _resolve_event_count(
-        _config_value(
-            config,
-            "missing_sampling_time_count",
-            "missingSamplingTimeCount",
-            default=None,
-        ),
-        name="missing_sampling_time_count",
-        default=min(
-            missing_awakening_time_count
-            + max(1, round(expected_day_count * 0.02)),
-            expected_sample_count,
-        ),
-        maximum=expected_sample_count,
-    )
-    if missing_awakening_time_count and not relative_intervals:
-        raise ValueError(
-            "'missing_awakening_time_count' requires at least one relative saliva distance."
-        )
-    if missing_sampling_time_count < missing_awakening_time_count:
-        raise ValueError(
-            "'missing_sampling_time_count' must be at least "
-            "'missing_awakening_time_count' because each omitted awakening event "
-            "requires one missing relative scan."
-        )
     filename_token = _filename_token(
         _config_value(config, "filename_token", default=study_name)
     )
@@ -439,9 +412,9 @@ def _parse_study_config(
             check_duplicates=check_duplicates,
             enable_manual_scan=enable_manual_scan,
             registrations=registrations,
-            non_compliant_sample_count=non_compliant_sample_count,
-            missing_awakening_time_count=missing_awakening_time_count,
-            missing_sampling_time_count=missing_sampling_time_count,
+            non_compliant_sample_count=0,
+            missing_awakening_time_count=0,
+            missing_sampling_time_count=0,
             seed=seed,
         ),
         participant_count,
@@ -582,18 +555,57 @@ def _as_int(value: Any, name: str, *, minimum: int) -> int:
     return value
 
 
-def _resolve_event_count(
-    value: Any,
+def _with_synthetic_event_counts(
+    study: _SyntheticStudy,
     *,
-    name: str,
-    default: int,
-    maximum: int,
-) -> int:
-    """Resolve an optional exact synthetic-data event count."""
-    count = default if value is None else _as_int(value, name, minimum=0)
-    if count > maximum:
-        raise ValueError(f"'{name}' cannot exceed {maximum} for this study configuration.")
-    return count
+    participant_count: int,
+    non_compliant_sample_ratio: float,
+    missing_awakening_time_ratio: float,
+    missing_sampling_time_ratio: float,
+) -> _SyntheticStudy:
+    """Derive deterministic event counts from public anomaly ratios."""
+    expected_day_count = participant_count * study.canonical_day_count
+    expected_sample_count = expected_day_count * study.sample_count
+    non_compliant_sample_count = _ratio_to_count(
+        non_compliant_sample_ratio,
+        name="non_compliant_sample_ratio",
+        total=expected_sample_count,
+    )
+    missing_awakening_time_count = _ratio_to_count(
+        missing_awakening_time_ratio,
+        name="missing_awakening_time_ratio",
+        total=expected_day_count,
+    )
+    missing_sampling_time_count = _ratio_to_count(
+        missing_sampling_time_ratio,
+        name="missing_sampling_time_ratio",
+        total=expected_sample_count,
+    )
+    if missing_awakening_time_count and not study.relative_intervals:
+        raise ValueError(
+            "'missing_awakening_time_ratio' requires at least one relative saliva distance."
+        )
+    if missing_sampling_time_count < missing_awakening_time_count:
+        raise ValueError(
+            "'missing_sampling_time_ratio' produces fewer missing scans than "
+            "'missing_awakening_time_ratio' produces missing awakening events. "
+            "Each missing awakening event requires one missing relative scan."
+        )
+    return replace(
+        study,
+        non_compliant_sample_count=non_compliant_sample_count,
+        missing_awakening_time_count=missing_awakening_time_count,
+        missing_sampling_time_count=missing_sampling_time_count,
+    )
+
+
+def _ratio_to_count(value: Any, *, name: str, total: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+        raise TypeError(f"'{name}' must be a number from 0.0 through 1.0.")
+    ratio = float(value)
+    if not np.isfinite(ratio) or not 0.0 <= ratio <= 1.0:
+        raise ValueError(f"'{name}' must be a finite number from 0.0 through 1.0.")
+    return round(total * ratio)
 
 
 def _as_bool(value: Any, name: str) -> bool:

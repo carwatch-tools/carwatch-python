@@ -33,3 +33,9 @@ jobs:
         run: uv run poe ci_check
       - name: Test
         run: uv run poe test
+      - name: "Upload coverage reports to Codecov"
+        if: ${{ matrix.python-version == '3.10' }}
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: carwatch-tools/carwatch-python

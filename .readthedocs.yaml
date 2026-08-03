@@ -20,6 +20,6 @@ sphinx:
 python:
   install:
     - method: uv
-      command: sync --all-extras --dev --link-mode=copy
+      command: sync
       groups:
         - dev

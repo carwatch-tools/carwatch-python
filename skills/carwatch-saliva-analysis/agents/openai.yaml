@@ -1,0 +1,4 @@
+interface:
+  display_name: "CARWatch Saliva Analysis"
+  short_description: "Merge saliva data and analyse CARWatch results."
+  default_prompt: "Use $carwatch-saliva-analysis to merge these cortisol measurements with CARWatch Study Results."

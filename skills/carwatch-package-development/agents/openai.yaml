@@ -1,0 +1,4 @@
+interface:
+  display_name: "CARWatch Package Development"
+  short_description: "Extend CARWatch without breaking data contracts."
+  default_prompt: "Use $carwatch-package-development to implement and validate this CARWatch package change."

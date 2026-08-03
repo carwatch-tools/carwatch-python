@@ -1,0 +1,4 @@
+interface:
+  display_name: "CARWatch Study Workflow"
+  short_description: "Process registration-aware CARWatch study logs."
+  default_prompt: "Use $carwatch-study-workflow to process these CARWatch logs into validated Study Results."

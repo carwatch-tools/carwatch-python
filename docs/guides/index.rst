@@ -6,6 +6,7 @@ User Guides
     :maxdepth: 1
 
     python_setup
+    agent_assisted_workflows
     data_model
     study_configuration
     raw_log_processing

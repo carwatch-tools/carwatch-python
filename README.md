@@ -23,6 +23,11 @@ manual diary fallbacks, and biomarker features.
 
 **Documentation:** [User guides and API reference](https://github.com/carwatch-tools/carwatch-python/tree/main/docs)
 
+**Working with coding agents:** [`AGENTS.md`](AGENTS.md) and the
+[repository-local skills](skills) provide task-specific guidance for raw-log
+processing, saliva analysis, and package development. See the
+[agent-assisted workflow guide](docs/guides/agent_assisted_workflows.rst).
+
 ## What CARWatch produces
 
 CARWatch makes sampling adherence visible at the participant-day level. The

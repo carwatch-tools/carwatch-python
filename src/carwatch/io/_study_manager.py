@@ -332,6 +332,15 @@ def load_study_manager_export(
     pandas.DataFrame
         Wide results indexed by participant with a three-level column index.
 
+    Examples
+    --------
+    Load a flat CSV exported by the CARWatch Study Manager:
+
+    >>> study_results = cw.io.load_study_manager_export(
+    ...     "study_manager_export.csv",
+    ...     tz="Europe/Berlin",
+    ... )
+
     """
     path = Path(path)
     if not path.exists():

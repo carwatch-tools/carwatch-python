@@ -21,8 +21,7 @@ data_dir = Path("example_data")
 
 summary = cw.io.load_study_manager_export(data_dir / "study_manager_summary.csv")
 saliva = cw.io.load_saliva(data_dir / "saliva_samples.csv")
-merged = cw.merge_saliva(summary, saliva)
-
+merged = cw.merge.merge_saliva(summary, saliva)
 merged[
     [
         "sampling_time",

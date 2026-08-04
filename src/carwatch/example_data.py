@@ -194,7 +194,7 @@ def generate_synthetic_study_data(
     Create two two-day registrations with a condition label:
 
     >>> root = cw.example_data.generate_synthetic_study_data(
-    ...     tmp_path / "two_weeks",
+    ...     "playground/data/example_studies/two_weeks",
     ...     n_participants=2,
     ...     study_config={
     ...         "saliva_distances": [0, 30, 15, 15],

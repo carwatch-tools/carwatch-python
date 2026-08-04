@@ -98,6 +98,13 @@ def load_raw_logs(
     conversion removes exact CSV/ZIP event copies while retaining their source
     provenance.
 
+    Examples
+    --------
+    Known log files and archives can be supplied directly:
+
+    >>> paths = ["logs/vp01.csv", "logs/vp02.zip"]
+    >>> raw_logs = cw.io.load_raw_logs(paths)
+
     """
     _validate_errors(errors)
     paths = _normalize_paths(path)
@@ -194,7 +201,7 @@ def load_raw_logs_from_participant_folders(
     calling the loader:
 
     >>> folders = {"vp01": "logs/01_WE31", "vp02": "logs/02_MU02"}
-    >>> raw_logs, source_audit = load_raw_logs_from_participant_folders(
+    >>> raw_logs, source_audit = cw.io.load_raw_logs_from_participant_folders(
     ...     folders, create_report=True
     ... )
 

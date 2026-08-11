@@ -95,14 +95,14 @@ Import logs and check which files were used
 First conversion: reconstruct the study and create a review report
         |
         v
-Review the reported issues and record researcher decisions
+Review the reported issues and record your decisions
         |
         v
 Final conversion: create complete Study Results
         |
         +----> inspect timing and compliance
         +----> save and reload the processed study
-        +----> merge laboratory data and compute saliva features
+        +----> merge laboratory data and compute saliva features (e.g., AUC, max increase, slope)
 ```
 
 The two conversion passes are intentional. The first pass shows how CARWatch
@@ -120,7 +120,7 @@ remain unchanged throughout.
 | **Protocol** | The intended order of registrations, study days, and samples across the whole study. CARWatch normally reconstructs it from the registrations found in the app logs. |
 | **Protocol manifest** (`protocol_manifest`) | An optional Python list in which you state the intended protocol order explicitly. Most studies do not need one. It is useful when the available app logs do not establish one unambiguous order. |
 | **Conversion report** | The review table produced by the first conversion. It describes missing or inconsistent information and contains suggested decisions. Suggestions are not applied automatically. |
-| **Manual diary** | A table of awakening and sampling times that were written down outside the app (e.g., on paper). It can provide fallback information when the app logs are incomplete. The diary is used only when a decision explicitly selects it as the source of an awakening or sampling time. |
+| **Manual diary** | A table of awakening and sampling times that were written down outside the app (e.g., on paper). This can be used as fallback information when the app logs are incomplete. It is used only when a decision explicitly sets the source of an awakening or sampling time to "manual diary" because the app logs are missing or inconsistent. The manual diary is not used automatically. |
 | **Scheduled sample** | The tube expected at a particular position according to the registration. |
 | **Recorded sample** | The tube actually scanned in the app. It may differ from the scheduled tube, for example after a tube swap. |
 | **Sample position** | The first, second, third, and so on sampling position defined by the order saved in the registration. CARWatch does not derive this from the spelling of a tube ID or file name. |
@@ -237,6 +237,14 @@ final conversion and to the interactive editor.
 Resolve the reported issues in a spreadsheet or in the optional Jupyter
 editor. Both routes produce the `decisions` table used by the final conversion.
 
+Load the manual diary when report decisions use it as a fallback. Omit this
+line and the `manual_diary` arguments below when the study has no accepted
+manual-diary decisions.
+
+```python
+manual_diary = cw.io.load_manual_diary("manual_diary.csv")
+```
+
 **Option A: edit the report in a spreadsheet.** Open the CSV, choose a decision
 for every issue, and save it without changing identifying columns. Then reload
 it:
@@ -253,7 +261,6 @@ extra.
 ```python
 from IPython.display import display
 
-manual_diary = cw.io.load_manual_diary("manual_diary.csv")
 editor = cw.logs.interactive_conversion_issue_report(
     raw_logs,
     conversion_report["issues"],
@@ -271,17 +278,27 @@ issues** to rerun conversion with decisions made so far. Accepted upstream
 decisions remain in the history while the visible queue is replaced by issues
 that still need attention.
 
-The main decisions are:
+The editor offers only decisions that are valid for the selected issue:
 
 | Decision | Effect | Decision value |
 | --- | --- | --- |
-| `accept` | Apply the suggested action shown in `proposed_action`. | Not required. |
-| `keep` | Mark the issue reviewed without applying the suggested correction. | Not required. |
-| `drop_sample` | Clear the affected sample while retaining its planned position. | Not required. |
-| `drop_day` | Clear the complete participant-day. | Not required. |
-| `drop_participant` | Remove the participant associated with the issue. | Not required. |
-| `override_expected_sample` | Assign an unresolved scan to another sample in the active registration. | Exact registered sample ID. |
-| `change` | Apply an available issue-specific alternative. | Required; allowed values depend on the issue. |
+| `accept` | Apply the suggested action shown in `proposed_action`. Read its description before accepting because the effect depends on the issue. | Not required. |
+| `keep` | Mark the issue as reviewed without applying the suggested correction. The current reconstruction, including any missing value, is retained. | Not required. |
+| `drop_sample` | For an issue tied to a sample, clear that sample from the participant's Study Results while retaining the planned sample position. | Not required. |
+| `drop_day` | For an issue tied to a study day, clear the complete participant-day from Study Results. | Not required. |
+| `drop_participant` | Remove the participant associated with the issue from Study Results. | Not required. |
+| `override_expected_sample` | Assign a scan whose expected sample cannot be resolved to another sample in the active registration. This option appears only for the corresponding issue type. | The exact registered sample ID to use. |
+| `change` | Apply an alternative, issue-specific correction instead of the proposed action. This option appears only when the issue supports it. | Required; the allowed value depends on the issue, as shown below. |
+
+When `change` is available, `user_decision_value` supports these values:
+
+| Issue | Allowed value for `change` |
+| --- | --- |
+| Multiple collection dates | `use_earliest_collection_date`, `use_latest_collection_date`, or a complete JSON mapping such as `{"2026-01-05":"D1","2026-01-06":"D2"}`. |
+| Possible re-registration | A JSON target such as `{"registration":2}` or `{"registration":"Challenge"}`. |
+| Sampling times are not increasing | `sort_samples_by_time`. |
+| Missing awakening time | `use_manual_diary_awakening_time`, or an explicit local timestamp such as `2026-01-05 07:10`. |
+| Missing scheduled sample | `use_manual_diary_sampling_time` or `use_default`. The latter reconstructs the time from the registered schedule or supplied `sampling_schedule`. |
 
 Run the final conversion against the original logs:
 
@@ -462,6 +479,8 @@ For generic long-format saliva data, use `compute_features()`, `auc()`,
 In Jupyter, launch a participant/day selector around the same static timeline:
 
 ```python
+from IPython.display import display
+
 timeline_widget = cw.plotting.interactive_sampling_timeline(study_results)
 display(timeline_widget)
 ```

@@ -1,10 +1,10 @@
-# CARWatch — Python tools for processing CARWatch and saliva data
+# `carwatch` for Python - Tools for processing CARWatch and saliva data
 
 <img src="docs/_static/brand/logo.svg" align="right" width="120" alt="CARWatch logo">
 
 [![PyPI](https://img.shields.io/pypi/v/carwatch)](https://pypi.org/project/carwatch/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://opensource.org/license/mit/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Documentation Status](https://readthedocs.org/projects/carwatch-python/badge/?version=latest)](https://carwatch-python.readthedocs.io/en/latest/?badge=latest)
 [![Test and Lint](https://github.com/carwatch-tools/carwatch-python/actions/workflows/test-and-lint.yml/badge.svg)](https://github.com/carwatch-tools/carwatch-python/actions/workflows/test-and-lint.yml)
 [![codecov](https://codecov.io/gh/carwatch-tools/carwatch-python/branch/main/graph/badge.svg?token=IK0QBHQKCO)](https://codecov.io/gh/carwatch-tools/carwatch-python)
@@ -12,91 +12,126 @@
 [![PyPI downloads](https://img.shields.io/pypi/dm/carwatch)](https://pypi.org/project/carwatch/)
 ![GitHub commit activity](https://img.shields.io/github/commit-activity/m/carwatch-tools/carwatch-python)
 
+This Python package supports the processing of sampling logs recorded by
+_CARWatch_ and their integration with laboratory biomarkers. It is designed
+for ambulatory sampling studies in which researchers need auditable sampling
+times, protocol deviations, manual diary fallbacks, and biomarker features.
 
-_CARWatch_ supports the processing of app-recorded sampling logs and their
-integration with saliva biomarkers. It is designed for ambulatory sampling
-studies in which researchers need auditable sampling times, protocol deviations,
-manual diary fallbacks, and biomarker features.
+The package reads the app log exports, reconstructs each study day, compares
+planned and recorded sample times, lets you review unclear records, and
+combines the result with laboratory data, such as cortisol. The original app
+exports are never changed. The package creates a separate table of questions
+and decisions when information is missing or inconsistent. This makes it
+possible to rerun the same analysis later and understand how each decision was
+made.
 
-- Import CARWatch logs from CSV files, ZIP archives, and participant folders.
-- Reconstruct registration-aware study days and sampling positions.
-- Review conversion anomalies in a structured, editable two-pass issue report.
-- Patch missing timestamps from a wide-format manual measurement diary.
-- Load Study Manager exports and simplified study results.
-- Merge saliva measurements by physical sample ID or scheduled sample position.
-- Correct documented tube swaps and compute cortisol response features.
+The features include:
 
-**Documentation:** [User guides and API reference](https://github.com/carwatch-tools/carwatch-python/tree/main/docs)
+- Import CARWatch logs from CSV files, ZIP archives, and participant folders
+- Reconstruct expected study days, sampling positions, and timing compliance
+- Create and reload a review table for conversion issues
+- Review conversion anomalies in a structured, editable two-pass issue report
+- Patch missing timestamps from manual measurement diary
+- Read and write complete Study Results CSV files
+- Merge laboratory saliva measurements by physical sample ID or scheduled
+  sample position
+- Correct documented tube swaps
+- Compute cortisol response features and static quality-control plots
 
-**Working with coding agents:** [`AGENTS.md`](AGENTS.md) and the
-[repository-local skills](skills) provide task-specific guidance for raw-log
-processing, saliva analysis, and package development. See the
-[agent-assisted workflow guide](docs/guides/agent_assisted_workflows.rst).
-
-## What CARWatch produces
-
-CARWatch makes sampling adherence visible at the participant-day level. The
-timeline shows the recorded sampling times, protocol targets, app-updated
-targets, timing deviations, and the source of each timestamp.
-
-![Sampling timeline with app-updated targets and timing compliance](docs/images/sampling_timeline.png)
-
-Conversion anomalies can be resolved in a spreadsheet or in an optional,
-interactive notebook editor. The editor limits decisions to actions valid for
-the selected issue and refreshes the queue after upstream corrections.
-
-![Interactive conversion issue editor in Jupyter](docs/images/conversion_issue_editor.png)
+The [examples directory](https://github.com/carwatch-tools/carwatch-python/tree/main/examples)
+contains end-to-end notebooks and focused gallery workflows. The
+[user guides](https://carwatch-python.readthedocs.io/en/latest/guides/index.html)
+explain individual parts of the workflow in more depth.
 
 ## Installation
 
-CARWatch requires Python 3.10 or newer.
-
-Using [uv](https://docs.astral.sh/uv/) in an existing Python project:
-
-```bash
-uv add carwatch
-```
-
-Using `pip` in an existing virtual environment:
+CARWatch requires Python 3.10 or newer. Install it from PyPI in an existing
+Python environment:
 
 ```bash
 pip install carwatch
 ```
 
-### Installing the latest version from GitHub
+With [uv](https://docs.astral.sh/uv/):
 
-The current development version can be installed directly from GitHub:
+```bash
+uv add carwatch
+```
+
+The
+[beginner setup tutorial](https://carwatch-python.readthedocs.io/en/latest/guides/python_setup.html)
+explains how to install uv, create an isolated CARWatch analysis environment,
+install the package, and run Jupyter notebooks on macOS, Linux, and Windows.
+
+Install the optional Jupyter decision editor and interactive plots with:
+
+```bash
+uv add "carwatch[interactive]"
+```
+
+Install the current development version directly from GitHub with:
 
 ```bash
 uv add "carwatch @ git+https://github.com/carwatch-tools/carwatch-python.git"
 ```
 
-The `main` branch can contain unreleased or unstable changes. To work on the
-source code itself:
-
-```bash
-git clone https://github.com/carwatch-tools/carwatch-python.git
-cd carwatch-python
-uv sync
-```
-
-## Not familiar with Python? Don't worry!
-
-The [beginner setup tutorial](https://github.com/carwatch-tools/carwatch-python/blob/main/docs/guides/python_setup.md)
-explains how to install everything you need to use CARWatch on macOS, Linux, and Windows, including installing `uv`, creating an isolated
-CARWatch analysis environment, installing the package, and running Jupyter notebooks.
-No existing Python installation or manual environment activation is required.
+The `main` branch can contain unreleased changes. Development setup is
+documented under [For developers](#for-developers).
 
 ## Typical workflow
 
-The complete workflow separates raw-log reconstruction, researcher decisions,
-and downstream saliva analysis. The examples below build on the variables
-created in the preceding subsection.
+### Workflow at a glance
 
-### 1. Load raw CARWatch logs
+CARWatch keeps data import, researcher decisions, and analysis as separate
+steps:
 
-For the common layout with one folder per participant, map the study-specific
-folder names to the participant IDs used in the CARWatch filenames:
+```text
+CARWatch app exports
+        |
+        v
+Import logs and check which files were used
+        |
+        v
+First conversion: reconstruct the study and create a review report
+        |
+        v
+Review the reported issues and record researcher decisions
+        |
+        v
+Final conversion: create complete Study Results
+        |
+        +----> inspect timing and compliance
+        +----> save and reload the processed study
+        +----> merge laboratory data and compute saliva features
+```
+
+The two conversion passes are intentional. The first pass shows how CARWatch
+understands the app logs and identifies records that need review. The second
+pass applies the submitted decisions to the original logs. The app exports
+remain unchanged throughout.
+
+### Basic concepts
+
+| Term | Meaning |
+| --- | --- |
+| **Raw logs** (`raw_logs`) | The events exported by the CARWatch app, such as saved study settings, awakening events, and barcode scans. These are the original input data. |
+| **File-import log** (`source_audit`) | A table showing which CSV or ZIP files were used or skipped and why. |
+| **Registration** | A set of study settings saved in the app for a participant: study name, number of days, sample IDs in their planned order, and sampling times. Saving a changed setup creates another registration. |
+| **Protocol** | The intended order of registrations, study days, and samples across the whole study. CARWatch normally reconstructs it from the registrations found in the app logs. |
+| **Protocol manifest** (`protocol_manifest`) | An optional Python list in which you state the intended protocol order explicitly. Most studies do not need one. It is useful when the available app logs do not establish one unambiguous order. |
+| **Conversion report** | The review table produced by the first conversion. It describes missing or inconsistent information and contains suggested decisions. Suggestions are not applied automatically. |
+| **Manual diary** | A table of awakening and sampling times that were written down outside the app (e.g., on paper). It can provide fallback information when the app logs are incomplete. The diary is used only when a decision explicitly selects it as the source of an awakening or sampling time. |
+| **Scheduled sample** | The tube expected at a particular position according to the registration. |
+| **Recorded sample** | The tube actually scanned in the app. It may differ from the scheduled tube, for example after a tube swap. |
+| **Sample position** | The first, second, third, and so on sampling position defined by the order saved in the registration. CARWatch does not derive this from the spelling of a tube ID or file name. |
+| **Study Results** (`study_results`) | The final processed study data. They contain study days, planned and recorded sampling times, compliance, information about where each time came from, and later any merged laboratory values. |
+
+### Detailed workflow
+
+#### 1. Load raw CARWatch logs
+
+For one folder per participant, provide the participant IDs explicitly. Folders
+can contain nested CSV exports and ZIP archives.
 
 ```python
 from pathlib import Path
@@ -114,22 +149,19 @@ raw_logs, source_audit = cw.io.load_raw_logs_from_participant_folders(
 )
 ```
 
-`source_audit` lists every selected or excluded CSV or ZIP source, the reason
-for that choice, and the raw-event count for each selected source. If the
-relevant files are already known, load them
-directly instead:
+`source_audit` records which files CARWatch used or skipped and why. When the
+exact sources are already known:
 
 ```python
 raw_logs = cw.io.load_raw_logs(
-    ["data/carwatch/vp01.csv", "data/carwatch/vp02.zip"],
+    ["data/carwatch/vp01.csv", "data/carwatch/vp02.zip"]
 )
 ```
 
-### 2. Reconstruct the study and create an issue report
+#### 2. Create a first review report
 
-The first conversion pass reconstructs registrations, canonical study days,
-awakening times, and scheduled samples. In warning mode it returns usable
-results while reporting unresolved anomalies:
+The first conversion creates provisional results and a list of records that
+need review. It also calculates planned sample times and timing compliance.
 
 ```python
 initial_results, conversion_report = (
@@ -140,108 +172,88 @@ initial_results, conversion_report = (
     )
 )
 
-conversion_report["issues"].to_csv("conversion_issues.csv")
 print(conversion_report["summary"])
+conversion_report["issues"].to_csv("conversion_issues.csv")
 ```
 
-The exported report is a resolution queue. Its predefined `accept` decisions
-are proposals only and are not applied during this first pass.
+The suggested decisions are recommendations. Nothing is corrected until an
+edited report is submitted in the final conversion.
 
-### 3. Review and apply issue decisions
+##### If CARWatch cannot determine the protocol order
 
-Review `conversion_issues.csv` in a spreadsheet editor. Keep `accept` to execute
-the proposed action, select another documented decision, or clear the cell to
-leave the issue unresolved.
-
-If missing timestamps should be taken from a manual measurement diary, load the
-wide diary before the second conversion:
+Inspect the reconstructed protocol with:
 
 ```python
-decisions = cw.logs.load_conversion_issue_report("conversion_issues.csv")
-manual_diary = cw.io.load_manual_diary("manual_diary.csv")
-checker = cw.compliance.SamplingComplianceChecker(
-    awakening_delay_tolerance_min=5,
-    sampling_delay_tolerance_min=5,
-    absolute_time_tolerance_min=15,
-)
+cw.logs.summarize_protocol(raw_logs)
+cw.logs.extract_registration_schedule_from_raw_logs(raw_logs)
+```
 
-study_results, final_report = (
+Most studies do not need a `protocol_manifest`. Create one only when the logs
+cannot establish the intended order reliably, for example because participants
+completed registrations in conflicting orders, one registration is absent, or
+only incomplete participant records are available.
+
+```python
+protocol_manifest = [
+    {
+        "study_name": "Control",
+        "study_days": 2,
+        "saliva_ids": ["control-1", "control-2", "control-3", "control-4"],
+        "saliva_times": [0, 30, 15, 15],
+        "saliva_absolute_times": [],
+    },
+    {
+        "study_name": "Challenge",
+        "study_days": 2,
+        "saliva_ids": [
+            "challenge-1",
+            "challenge-2",
+            "challenge-3",
+            "challenge-4",
+        ],
+        "saliva_times": [0, 30, 15, 15],
+        "saliva_absolute_times": [],
+    },
+]
+
+initial_results, conversion_report = (
     cw.logs.convert_raw_logs_to_study_manager_summary(
         raw_logs,
-        errors="raise",
+        protocol_manifest=protocol_manifest,
+        errors="warn",
         create_report=True,
-        issue_decisions=decisions,
-        manual_diary=manual_diary,
-        compliance_checker=checker,
     )
 )
 ```
 
-Omit `manual_diary` when no accepted decision uses it. With `errors="raise"`,
-the second pass stops if a submitted decision is invalid or an issue remains
-unresolved. Sampling compliance is checked by default. Relative samples are
-checked against awakening or the preceding sample; fixed-time samples are
-checked against their registered clock time. Supply `sampling_schedule` when
-the registration contains no complete timing schedule, or set
-`check_compliance=False` to skip this assessment.
+The list order defines registration order. `study_days` defines the number of
+days in each registration. `saliva_ids` defines planned tube order, while
+`saliva_times` contains relative timing intervals in minutes. Fixed clock times
+belong in `saliva_absolute_times`. Pass the same manifest to the first and
+final conversion and to the interactive editor.
 
-### 4. Inspect and save canonical study results
+#### 3. Review and apply decisions
 
-Create focused day-level and sample-level tables for quality control:
+Resolve the reported issues in a spreadsheet or in the optional Jupyter
+editor. Both routes produce the `decisions` table used by the final conversion.
+
+**Option A: edit the report in a spreadsheet.** Open the CSV, choose a decision
+for every issue, and save it without changing identifying columns. Then reload
+it:
 
 ```python
-study_days = cw.logs.extract_day_summary_from_summary(study_results)
-study_samples = cw.logs.extract_sample_events_from_summary(study_results)
-analysis_results = cw.compliance.drop_non_compliant_samples(study_results)
-
-cw.io.save_study_results(study_results, "study_results.csv")
+decisions = cw.logs.load_conversion_issue_report("conversion_issues.csv")
 ```
 
-`study_days` contains dates, awakening information, registration context, and
-day-level compliance.
-`study_samples` contains actual sampling times, minutes since awakening,
-scheduled and recorded sample IDs, sample positions, timing deviations,
-sample-level compliance, and mismatch indicators.
-`drop_non_compliant_samples()` preserves the canonical wide results format. It
-clears the complete participant-day when any sample failed. Pass
-`drop_entire_day=False` to clear only failed sample observations, or
-`drop_unassessed=True` to also clear unassessed data.
+**Option B: resolve issues interactively.** This requires the `interactive`
+extra.
 
-Visual inspection uses the same final long tables. The timeline is most useful
-when reviewing an individual record; the other plots provide cohort-level
-quality control and cortisol-response checks:
+![CARWatch conversion issue editor with issue table on the left and decision controls on the right](docs/images/conversion_issue_editor.png)
 
 ```python
-fig, ax = cw.plotting.plot_sampling_timeline(
-    study_results,
-    participant="vp01",
-    day="D1",
-)
-
-# In Jupyter, inspect any participant-day interactively.
-# Requires: uv add "carwatch[interactive]"
 from IPython.display import display
 
-timeline_widget = cw.plotting.interactive_sampling_timeline(study_results)
-display(timeline_widget)
-
-compliance_summary = cw.compliance.summarize_compliance(study_results)
-fig, ax = cw.plotting.plot_compliance_overview(study_results)
-fig, ax = cw.plotting.plot_timing_deviation(study_results)
-```
-
-### Resolve conversion issues interactively
-
-The structured conversion report can be reviewed directly in Jupyter instead
-of exporting it to a spreadsheet. Install the interactive extra, create the
-initial report, and use **Refresh remaining issues** after changing decisions.
-The editor retains accepted upstream decisions while showing only issues that
-still require review.
-
-```python
-_, conversion_report = cw.logs.convert_raw_logs_to_study_manager_summary(
-    raw_logs, errors="warn", create_report=True
-)
+manual_diary = cw.io.load_manual_diary("manual_diary.csv")
 editor = cw.logs.interactive_conversion_issue_report(
     raw_logs,
     conversion_report["issues"],
@@ -249,79 +261,111 @@ editor = cw.logs.interactive_conversion_issue_report(
 )
 display(editor.widget)
 
-# After resolving and refreshing the issue queue:
-study_results = cw.logs.convert_raw_logs_to_study_manager_summary(
-    raw_logs,
-    errors="raise",
-    issue_decisions=editor.decisions,
-    manual_diary=manual_diary,
+# After completing and refreshing the issue queue:
+decisions = editor.decisions
+decisions.to_csv("conversion_issues.csv")
+```
+
+Select an issue, choose a valid decision, and apply it. Use **Refresh remaining
+issues** to rerun conversion with decisions made so far. Accepted upstream
+decisions remain in the history while the visible queue is replaced by issues
+that still need attention.
+
+The main decisions are:
+
+| Decision | Effect | Decision value |
+| --- | --- | --- |
+| `accept` | Apply the suggested action shown in `proposed_action`. | Not required. |
+| `keep` | Mark the issue reviewed without applying the suggested correction. | Not required. |
+| `drop_sample` | Clear the affected sample while retaining its planned position. | Not required. |
+| `drop_day` | Clear the complete participant-day. | Not required. |
+| `drop_participant` | Remove the participant associated with the issue. | Not required. |
+| `override_expected_sample` | Assign an unresolved scan to another sample in the active registration. | Exact registered sample ID. |
+| `change` | Apply an available issue-specific alternative. | Required; allowed values depend on the issue. |
+
+Run the final conversion against the original logs:
+
+```python
+study_results, final_report = (
+    cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        create_report=True,
+        issue_decisions=decisions,
+        manual_diary=manual_diary,
+    )
 )
 ```
 
-CSV export and `cw.logs.load_conversion_issue_report()` remain available when
-decisions need to be reviewed outside Jupyter.
+Omit `manual_diary` when no accepted decision uses it. If the first pass used a
+`protocol_manifest` or `sampling_schedule`, pass the same object to the editor
+and final conversion. Strict conversion stops if a submitted decision is
+invalid or an issue remains unresolved.
 
-The cohort-level protocol and, when necessary, the detailed registration
-schedule can optionally be inspected with:
+#### 4. Inspect and save complete Study Results
 
-```python
-protocol = cw.logs.summarize_protocol(raw_logs)
-registration_schedule = (
-    cw.logs.extract_registration_schedule_from_raw_logs(raw_logs)
-)
-```
-
-### 5. Restore results in a later analysis
-
-Reload package-generated results:
+`study_results` contains the complete information needed for later merging,
+analysis, and plotting. Helper functions provide focused study-day and sample
+tables for inspection.
 
 ```python
-study_results = cw.io.load_study_results(
-    "study_results.csv",
-)
+study_days = cw.logs.extract_day_summary_from_summary(study_results)
+sample_events = cw.logs.extract_sample_events_from_summary(study_results)
+cw.io.save_study_results(study_results, "study_results.csv")
+
+analysis_results = cw.compliance.drop_non_compliant_samples(study_results)
+cw.compliance.summarize_compliance(study_results)
+cw.compliance.find_non_compliant_samples(study_results)
 ```
 
-Use `simple=True` only for display or quick inspection. It is intentionally
-rejected by merge, quality-control, plotting, and feature functions; load the
-complete result for those operations. If the starting point is a flat export
-from the CARWatch Study Manager rather than package-generated results, use:
+The study-day table includes collection dates, awakening information,
+registration context, and day compliance. The sample table includes planned
+and recorded times, sample positions, tube IDs, timing deviations, and sample
+compliance. Filtering preserves the complete wide Study Results structure.
+
+#### 5. Restore results or import a Study Manager export
 
 ```python
-study_results = cw.io.load_study_manager_export(
-    "study_manager_export.csv",
-)
+study_results = cw.io.load_study_results("study_results.csv")
+display_results = cw.io.load_study_results("study_results.csv", simple=True)
+study_results = cw.io.load_study_manager_export("study_manager_export.csv")
 ```
 
-### 6. Load or prepare laboratory saliva data
+Use `simple=True` only for a compact table to inspect or share. Keep the
+default complete form for merging, analysis, compliance checks, and plotting.
 
-When the laboratory export contains the physical tube IDs registered in
-CARWatch, use the standard long format
-`participant,sample,cortisol`:
+#### 6. Load laboratory saliva data
+
+For matching by physical tube ID, use a long CSV with `participant`, `sample`,
+and one biomarker column:
+
+```text
+participant,sample,cortisol
+vp01,tube-a,8.2
+vp01,tube-b,12.6
+```
 
 ```python
-saliva = cw.io.load_saliva("cortisol.csv")
+saliva = cw.io.load_saliva("cortisol.csv", saliva_type="cortisol")
 ```
 
-When the laboratory export identifies samples by study day and sampling
-position, perform the study-specific column renaming first and create the
-required index:
+For position-based laboratory data, create an index containing participant,
+canonical day, and sample position. Additional day-level labels such as
+`condition` can be retained as named index levels.
 
 ```python
 import pandas as pd
 
-saliva = (
+saliva_by_position = (
     pd.read_csv("cortisol_by_position.csv")
-    .rename(columns={"vp_nr": "participant"})
-    .set_index(["participant", "day", "sample_position"])
+    .set_index(["participant", "day", "sample_position", "condition"])
 )
 ```
 
-All non-index measurement columns must be numeric. Additional metadata such as
-`condition` can be retained as an additional named index level.
+#### 7. Merge sampling and laboratory data
 
-### 7. Merge sampling and laboratory data
-
-Merge by physical tube ID:
+Recorded physical IDs correct documented swaps by default. Set
+`correct_swaps=False` to match scheduled IDs instead.
 
 ```python
 merged_results = cw.merge.merge_saliva(
@@ -330,34 +374,22 @@ merged_results = cw.merge.merge_saliva(
     match_on="sample",
     correct_swaps=True,
 )
-```
 
-For position-based laboratory data, use:
-
-```python
 merged_results = cw.merge.merge_saliva(
     study_results,
-    saliva,
+    saliva_by_position,
     match_on="position",
-    correct_swaps=True,
 )
 ```
 
-The result remains canonical wide Study Results. It retains CARWatch timing,
-laboratory values at sample level, day-level metadata such as condition, and
-explicit laboratory availability and tube-swap flags. Save it with
-`cw.io.save_study_results()` and load it with `cw.io.load_study_results()`.
+The result remains complete Study Results. It records whether a laboratory
+value was found, which tube was used, and whether a documented swap was
+corrected.
 
-Plot the aligned cortisol response using actual CARWatch sampling times:
+#### 8. Compute features and quality-control plots
 
-```python
-fig, ax = cw.plotting.plot_saliva_curve(merged_results, value="cortisol")
-```
-
-### 8. Compute saliva response features
-
-The CARWatch adapter groups the merged samples by participant and day, orders
-them by `sample_position`, and uses the actual `time_min` values:
+The CARWatch feature adapter groups by participant and day, orders samples by
+`sample_position`, and uses actual sampling times.
 
 ```python
 cortisol_features = cw.saliva.compute_features_from_carwatch(
@@ -366,20 +398,134 @@ cortisol_features = cw.saliva.compute_features_from_carwatch(
 )
 ```
 
-The output contains AUCg, AUCi, initial value, maximum value, maximum increase,
-and slope features. For generic long-format saliva data that did not originate
-from `cw.merge.merge_saliva`, use `cw.saliva.compute_features()` and specify its grouping
-and sample levels when required.
+The sampling timeline compares protocol targets, app-updated targets, and
+recorded collection times for one participant-day. Arrows show signed timing
+deviation; color indicates compliance and marker shape identifies the source
+of the recorded time.
 
-See the
-[raw-log processing guide](https://github.com/carwatch-tools/carwatch-python/blob/main/docs/guides/raw_log_processing.rst)
-for the complete two-pass workflow, manual diary integration, and validation
-views.
+```python
+fig, ax = cw.plotting.plot_sampling_timeline(
+    study_results,
+    participant="VP_01",
+    day="D1",
+)
+```
+
+![Sampling timeline showing planned and recorded collection times](docs/images/sampling_timeline.png)
+
+The compliance overview summarizes compliant, non-compliant, and unassessed
+samples at each sampling position.
+
+```python
+fig, ax = cw.plotting.plot_compliance_overview(study_results)
+```
+
+![Proportion of compliant, non-compliant, and unassessed samples by sampling position](docs/images/compliance_overview.png)
+
+The deviation plot shows how early or late samples were collected at each
+sampling position. Individual points remain visible behind the boxplots.
+
+```python
+fig, ax = cw.plotting.plot_timing_deviation(study_results)
+```
+
+![Distribution of sampling-time deviations by sample position](docs/images/timing_deviation.png)
+
+The saliva curve retains individual participant-day trajectories and adds the
+mean response with its confidence interval.
+
+```python
+fig, ax = cw.plotting.plot_saliva_curve(
+    merged_results,
+    value="cortisol",
+    group_by="condition",
+)
+```
+
+![Individual and mean cortisol response curves over time since awakening](docs/images/saliva_curve.png)
+
+The figures are generated from deterministic synthetic data with:
+
+```bash
+uv run python tools/generate_readme_figures.py
+```
+
+The Python and R figure generators use the same study configuration, 40
+participants, anomaly ratios, random seed, bootstrap settings, figure sizes,
+and resolution.
+
+For generic long-format saliva data, use `compute_features()`, `auc()`,
+`max_value()`, `initial_value()`, `max_increase()`, or `slope()`.
+
+### Optional interactive review
+
+In Jupyter, launch a participant/day selector around the same static timeline:
+
+```python
+timeline_widget = cw.plotting.interactive_sampling_timeline(study_results)
+display(timeline_widget)
+```
+
+### Synthetic data
+
+Generate deterministic local example data without changing real study files:
+
+```python
+study_root = cw.example_data.generate_synthetic_study_data(
+    "carwatch-example",
+    n_participants=4,
+    random_state=42,
+    non_compliant_sample_ratio=0.10,
+    missing_awakening_time_ratio=0.01,
+    missing_sampling_time_ratio=0.02,
+    create_cortisol_data=True,
+)
+```
+
+The generated directory contains raw logs, `manual_diary.csv`, a
+ready-to-submit `issue_decisions.csv`, and position-indexed `cortisol.csv` when
+requested.
+
+## For developers
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), clone the
+repository, and synchronize the project environment:
+
+```bash
+git clone https://github.com/carwatch-tools/carwatch-python.git
+cd carwatch-python
+uv sync
+```
+
+Run the relevant checks after changing the package or documentation:
+
+```bash
+uv run poe format
+uv run poe ci_check
+uv run poe test
+uv run poe docs_clean
+```
+
+Use `uv run poe docs_preview` to inspect the built documentation. Dependencies
+are managed through `pyproject.toml`. Package invariants and task-specific
+guidance are documented in
+[`AGENTS.md`](https://github.com/carwatch-tools/carwatch-python/blob/main/AGENTS.md),
+the
+[repository-local skills](https://github.com/carwatch-tools/carwatch-python/tree/main/skills),
+and the
+[agent-assisted workflow guide](https://carwatch-python.readthedocs.io/en/latest/guides/agent_assisted_workflows.html).
+
+## Contributing
+
+Bug reports, feature requests, and reproducible examples belong in the
+[GitHub issue tracker](https://github.com/carwatch-tools/carwatch-python/issues).
+Changes should include tests and documentation for the affected research
+workflow.
 
 ## Citation
 
-Report the CARWatch package version used in the analysis. For research using
-the CARWatch framework, cite:
+Report the package version used in an analysis. For research using CARWatch,
+cite:
 
 > Richer, R., Abel, L., Küderle, A., Eskofier, B. M., & Rohleder, N. (2023).
 > CARWatch — A smartphone application for improving the accuracy of cortisol
@@ -394,39 +540,6 @@ import carwatch
 print(carwatch.__version__)
 ```
 
-## Contributing
-
-Bug reports, feature requests, and reproducible examples belong in the
-[GitHub issue tracker](https://github.com/carwatch-tools/carwatch-python/issues).
-Changes should include tests and documentation for the affected research
-workflow.
-
 ## License
 
-CARWatch is published under the
-[MIT License](https://opensource.org/license/mit/).
-
-## For developers
-
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), clone the
-repository, and synchronize the project environment:
-
-```bash
-git clone https://github.com/carwatch-tools/carwatch-python.git
-cd carwatch-python
-uv sync
-```
-
-The main development commands are:
-
-```bash
-uv run poe format      # Format and automatically fix source files.
-uv run poe ci_check    # Check formatting and linting.
-uv run poe test        # Run the test suite with coverage.
-uv run poe docs        # Build the Sphinx documentation.
-uv run poe docs_preview
-```
-
-The package dependencies and development dependencies are managed through
-`pyproject.toml`. `uv sync` resolves and installs the versions recorded by the
-project environment.
+CARWatch for Python is available under the [MIT License](LICENSE).

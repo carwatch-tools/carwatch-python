@@ -276,7 +276,9 @@ decisions.to_csv("conversion_issues.csv")
 Select an issue, choose a valid decision, and apply it. Use **Refresh remaining
 issues** to rerun conversion with decisions made so far. Accepted upstream
 decisions remain in the history while the visible queue is replaced by issues
-that still need attention.
+that still need attention. If a diary-backed decision cannot be applied, that
+issue is reset to **Leave unresolved** and remains visible while successfully
+applied decisions are hidden.
 
 The editor offers only decisions that are valid for the selected issue:
 

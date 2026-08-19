@@ -151,13 +151,16 @@ def interactive_conversion_issue_report(
     issues in a read-only table and provides context-specific controls for
     ``user_decision`` and ``user_decision_value``. The editor does not modify
     the supplied dataframe or convert the logs until its **Refresh remaining
-    issues** button is selected.
+    issues** button is selected. Mouse and arrow-key row selection both update
+    the adjacent issue details and decision controls.
 
     Refresh applies the current decisions to the original logs with
     ``errors="warn"`` and replaces the table with only still-unresolved issues.
-    After a successful refresh, the editor selects the first remaining issue.
-    If applying a decision fails with participant/day context, it keeps the
-    current table and selects the matching issue for correction.
+    If a diary-backed decision cannot be applied, the editor leaves that issue
+    unresolved for manual correction and continues refreshing the remaining
+    decisions. Other conversion failures keep the current table unchanged.
+    After a successful refresh, the editor selects the first decision requiring
+    manual correction or otherwise the first remaining issue.
     It retains accepted upstream decisions internally, so
     :attr:`~carwatch._issue_editor.ConversionIssueEditor.decisions` remains the
     complete executable decision dataframe for final strict conversion.

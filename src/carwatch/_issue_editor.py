@@ -6,7 +6,7 @@ import html
 import json
 import re
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -79,53 +79,95 @@ class ConversionIssueEditor:
 
     def refresh(self, *_: Any) -> None:
         """Apply current decisions and replace the grid with remaining issues."""
+        self._refresh_button.disabled = True
+        self._status.value = "<b>Refreshing remaining issues...</b>"
         try:
-            decisions = self.decisions
+            self._refresh()
+        except Exception as error:
+            self._show_refresh_failure(error)
+        finally:
+            self._refresh_button.disabled = False
+
+    def _refresh(self) -> None:
+        """Run one protected refresh operation from the button callback."""
+        decisions, deferred_errors = _defer_unavailable_diary_decisions(
+            self.decisions,
+            self.manual_diary,
+        )
+        while True:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                _, report = self.convert(
-                    self.raw_logs,
-                    protocol_manifest=self.protocol_manifest,
-                    errors="warn",
-                    create_report=True,
-                    issue_decisions=decisions,
-                    sampling_schedule=self.sampling_schedule,
-                    manual_diary=self.manual_diary,
-                    check_compliance=self.check_compliance,
-                    compliance_checker=self.compliance_checker,
-                )
+                try:
+                    _, report = self.convert(
+                        self.raw_logs,
+                        protocol_manifest=self.protocol_manifest,
+                        errors="warn",
+                        create_report=True,
+                        issue_decisions=decisions,
+                        sampling_schedule=self.sampling_schedule,
+                        manual_diary=self.manual_diary,
+                        check_compliance=self.check_compliance,
+                        compliance_checker=self.compliance_checker,
+                    )
+                except Exception as error:
+                    deferred_issue_id = _deferrable_refresh_issue_id(decisions, error)
+                    if (
+                        deferred_issue_id is not None
+                        and deferred_issue_id not in deferred_errors
+                    ):
+                        decisions = _replace_decision(
+                            decisions,
+                            deferred_issue_id,
+                            decision="",
+                            value="",
+                        )
+                        deferred_errors[deferred_issue_id] = error
+                        continue
+                    raise
             refreshed = report["issues"]
-        except Exception as error:  # display conversion errors without losing edits
-            selected_issue_id = _issue_id_for_refresh_error(
-                self._visible_issues,
-                error,
-            )
-            if selected_issue_id is not None:
-                self._jump_to_issue(selected_issue_id)
-            selection_note = (
-                " The matching issue has been selected."
-                if selected_issue_id is not None
-                else ""
-            )
-            self._status.value = (
-                "<span style='color:#b42318'><b>Refresh failed:</b> "
-                f"{html.escape(str(error))}{selection_note}</span>"
-            )
-            return
+            break
 
-        self._history = _merge_history(self._history, refreshed)
+        updated_history = _clear_decisions(self._history, deferred_errors)
+        refreshed = _preserve_unresolved_decisions(updated_history, refreshed)
+        self._history = _merge_history(updated_history, refreshed)
         self._visible_issues = _unresolved_issues(refreshed)
         self._selected_issue_id = None
         self._grid.data = _grid_frame(self._visible_issues)
         self._clear_detail()
         self._update_status()
-        if not self._visible_issues.empty:
-            self._jump_to_issue(str(self._visible_issues.iloc[0]["issue_id"]))
+        visible_issue_ids = set(self._visible_issues["issue_id"])
+        target_issue_id = next(
+            (issue_id for issue_id in deferred_errors if issue_id in visible_issue_ids),
+            None,
+        )
+        if target_issue_id is None and not self._visible_issues.empty:
+            target_issue_id = str(self._visible_issues.iloc[0]["issue_id"])
+        if target_issue_id is not None:
+            self._jump_to_issue(target_issue_id)
+
+    def _show_refresh_failure(self, error: Exception) -> None:
+        """Display a non-recoverable refresh error without losing edits."""
+        selected_issue_id = _issue_id_for_refresh_error(
+            self._visible_issues,
+            error,
+        )
+        if selected_issue_id is not None:
+            self._jump_to_issue(selected_issue_id)
+        selection_note = (
+            " The matching issue has been selected."
+            if selected_issue_id is not None
+            else ""
+        )
+        self._status.value = (
+            "<span style='color:#b42318'><b>Refresh failed:</b> "
+            f"{html.escape(str(error))}{selection_note}</span>"
+        )
 
     def _build_widget(self) -> None:
         widgets = self._widgets.widgets
         self._grid = _new_grid(self._visible_issues, self._widgets)
         self._grid.on_cell_click(self._select_grid_row)
+        self._grid.observe(self._select_grid_selection, names="selections")
         self._detail = widgets.HTML(
             "<i>Select an issue to review its context and choose a decision.</i>"
         )
@@ -162,6 +204,17 @@ class ConversionIssueEditor:
         if cell.get("region") != "body":
             return
         row = int(cell["row"])
+        self._select_visible_row(row)
+
+    def _select_grid_selection(self, change: Mapping[str, Any]) -> None:
+        """Synchronize keyboard-driven grid selection with the detail panel."""
+        selections = change.get("new", [])
+        if not selections:
+            return
+        self._select_visible_row(int(selections[-1]["r1"]))
+
+    def _select_visible_row(self, row: int) -> None:
+        """Select one row using the grid's current sorted and filtered view."""
         visible = self._grid.get_visible_data().reset_index(drop=True)
         if row < 0 or row >= len(visible):
             return
@@ -315,6 +368,141 @@ def _merge_history(history: pd.DataFrame, refreshed: pd.DataFrame) -> pd.DataFra
     return normalize_issue_decisions(merged)
 
 
+def _preserve_unresolved_decisions(
+    history: pd.DataFrame,
+    refreshed: pd.DataFrame,
+) -> pd.DataFrame:
+    """Retain explicit editor state instead of restoring advisory defaults."""
+    previous = normalize_issue_decisions(history).reset_index().set_index("issue_id")
+    current = normalize_issue_decisions(refreshed).reset_index()
+    if "resolution_status" not in current:
+        return normalize_issue_decisions(current)
+    unresolved = current["resolution_status"].eq("unresolved")
+    known = current["issue_id"].isin(previous.index)
+    for row_index in current.index[unresolved & known]:
+        issue_id = str(current.at[row_index, "issue_id"])
+        current.at[row_index, "user_decision"] = previous.at[issue_id, "user_decision"]
+        current.at[row_index, "user_decision_value"] = previous.at[
+            issue_id, "user_decision_value"
+        ]
+    return normalize_issue_decisions(current)
+
+
+def _replace_decision(
+    issues: pd.DataFrame,
+    issue_id: str,
+    *,
+    decision: str,
+    value: str,
+) -> pd.DataFrame:
+    """Return a report copy with one decision replaced."""
+    frame = normalize_issue_decisions(issues)
+    mask = frame["issue_id"].eq(issue_id)
+    frame.loc[mask, "user_decision"] = decision
+    frame.loc[mask, "user_decision_value"] = value
+    return frame
+
+
+def _clear_decisions(
+    issues: pd.DataFrame,
+    issue_ids: Collection[str],
+) -> pd.DataFrame:
+    """Return a report copy with selected decisions left unresolved."""
+    frame = normalize_issue_decisions(issues)
+    mask = frame["issue_id"].isin(issue_ids)
+    frame.loc[mask, ["user_decision", "user_decision_value"]] = ""
+    return frame
+
+
+def _defer_unavailable_diary_decisions(
+    issues: pd.DataFrame,
+    diary: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, dict[str, Exception]]:
+    """Clear all diary actions whose required cells are unavailable."""
+    frame = normalize_issue_decisions(issues)
+    rows = frame.reset_index()
+    selected = rows["user_decision"].fillna("").ne("")
+    dropped_participants = set(
+        rows.loc[selected & rows["user_decision"].eq("drop_participant"), "participant"]
+    )
+    dropped_days = {
+        (str(row["participant"]), str(row["day"]))
+        for _, row in rows.loc[
+            selected
+            & (
+                rows["user_decision"].eq("drop_day")
+                | (
+                    rows["user_decision"].eq("accept")
+                    & rows["proposed_action"].eq("drop_day")
+                )
+            )
+        ].iterrows()
+    }
+    dropped_samples = {
+        (str(row["participant"]), str(row["day"]), str(row["sample_id"]))
+        for _, row in rows.loc[
+            selected & rows["user_decision"].eq("drop_sample")
+        ].iterrows()
+    }
+    deferred: dict[str, Exception] = {}
+    for _, row in rows.loc[selected].iterrows():
+        action = _effective_action(row)
+        if action not in {
+            "use_manual_diary_sampling_time",
+            "use_manual_diary_awakening_time",
+        }:
+            continue
+        participant = str(row["participant"])
+        day = str(row["day"])
+        sample_id = str(row["sample_id"])
+        if (
+            participant in dropped_participants
+            or (participant, day) in dropped_days
+            or (participant, day, sample_id) in dropped_samples
+        ):
+            continue
+        error = _unavailable_diary_error(row, diary)
+        if error is None:
+            continue
+        issue_id = str(row["issue_id"])
+        deferred[issue_id] = error
+    return _clear_decisions(frame, deferred), deferred
+
+
+def _unavailable_diary_error(
+    row: pd.Series,
+    diary: pd.DataFrame | None,
+) -> ValueError | None:
+    """Return the missing diary-cell error for one selected action."""
+    participant = str(row["participant"])
+    day = str(row["day"])
+    action = _effective_action(row)
+    if action == "use_manual_diary_awakening_time":
+        column = "awakening_time"
+    else:
+        position = row.get("sample_position")
+        if pd.isna(position):
+            return None
+        column = f"sampling_time_{int(position)}"
+    context = f"participant={participant!r}, day={day!r}."
+    if diary is None:
+        return ValueError(
+            f"Cannot apply the diary-based patch {column!r} because no "
+            f"'manual_diary' was supplied: {context}"
+        )
+    key = (participant, day)
+    if key not in diary.index:
+        return ValueError(
+            f"Manual diary has no matching participant/day row for {column!r}: "
+            f"{context}"
+        )
+    if column not in diary:
+        return ValueError(f"Manual diary does not define {column!r} for {context}")
+    if pd.isna(diary.at[key, column]):
+        return ValueError(f"Manual diary contains no {column!r} value for {context}")
+    return None
+
+
 def _issue_row(issues: pd.DataFrame, issue_id: str) -> pd.Series:
     rows = issues.reset_index().loc[lambda frame: frame["issue_id"].eq(issue_id)]
     if len(rows) != 1:
@@ -365,6 +553,35 @@ def _issue_id_for_refresh_error(
     candidates["_priority"] = candidates.apply(_refresh_error_priority, axis=1)
     candidates = candidates.sort_values(["_priority", "issue_id"], kind="stable")
     return str(candidates.iloc[0]["issue_id"])
+
+
+def _deferrable_refresh_issue_id(
+    issues: pd.DataFrame,
+    error: Exception,
+) -> str | None:
+    """Identify an invalid diary decision that can remain for manual review."""
+    diary_error_prefixes = (
+        "Manual diary has no matching participant/day row",
+        "Manual diary does not define",
+        "Manual diary contains no",
+        "Manual diary time is ambiguous or nonexistent",
+        "Manual awakening date does not match",
+        "Manual diary sampling date does not match",
+    )
+    if not isinstance(error, ValueError) or not str(error).startswith(
+        diary_error_prefixes
+    ):
+        return None
+    issue_id = _issue_id_for_refresh_error(issues, error)
+    if issue_id is None:
+        return None
+    row = _issue_row(issues, issue_id)
+    if _effective_action(row) not in {
+        "use_manual_diary_sampling_time",
+        "use_manual_diary_awakening_time",
+    }:
+        return None
+    return issue_id
 
 
 def _error_context(message: str) -> dict[str, str]:

@@ -62,8 +62,10 @@ For spreadsheet review, write and reload the issue table:
 
 For notebook review, use the optional editor. **Refresh remaining issues**
 applies current decisions in warning mode, hides resolved or superseded rows,
-and exposes any remaining downstream issue. The final conversion is always a
-separate strict call using ``editor.decisions``.
+and exposes any remaining downstream issue. A diary-backed decision that
+cannot be applied is reset to **Leave unresolved** and remains visible for
+manual correction; other successfully applied decisions are still hidden. The
+final conversion is always a separate strict call using ``editor.decisions``.
 
 .. figure:: ../images/conversion_issue_editor.png
     :alt: Interactive conversion-issue editor with an issue grid and decision panel
@@ -78,3 +80,6 @@ separate strict call using ``editor.decisions``.
 
     editor = cw.logs.interactive_conversion_issue_report(raw_logs, issues)
     display(editor.widget)
+
+Select grid rows with the mouse or arrow keys. Both navigation methods keep the
+adjacent issue details and decision controls synchronized with the active row.

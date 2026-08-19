@@ -98,6 +98,20 @@ def test_interactive_issue_editor_keeps_selected_row_when_decision_changes(tmp_p
     assert editor.grid.selections == [{"r1": 0, "c1": 0, "r2": 0, "c2": 0}]
 
 
+def test_interactive_issue_editor_updates_details_for_keyboard_selection(tmp_path):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+    visible = editor.grid.get_visible_data().reset_index(drop=True)
+    expected_issue_id = str(visible.iloc[1]["issue_id"])
+
+    editor.grid.selections = [{"r1": 1, "c1": 0, "r2": 1, "c2": 0}]
+
+    assert editor._selected_issue_id == expected_issue_id
+    assert expected_issue_id in editor._detail.value
+
+
 def test_interactive_issue_editor_refreshes_remaining_issues_and_keeps_history(
     tmp_path,
 ):
@@ -106,7 +120,7 @@ def test_interactive_issue_editor_refreshes_remaining_issues_and_keeps_history(
         raw_logs, issues, manual_diary=diary
     )
 
-    editor.refresh()
+    editor._refresh_button.click()
 
     assert editor.grid.data.empty
     assert len(editor.decisions) == len(issues)
@@ -206,6 +220,133 @@ def test_interactive_issue_editor_selects_contextual_issue_when_refresh_fails():
     assert editor._selected_issue_id == expected_issue_id
     assert editor.grid.selections == [{"r1": 0, "c1": 0, "r2": 0, "c2": 0}]
     assert "matching issue has been selected" in editor._status.value
+
+
+def test_interactive_issue_editor_hides_resolved_rows_when_diary_decision_fails():
+    report = ConversionReport(
+        input_event_count=0,
+        input_participant_count=0,
+        input_source_file_count=0,
+    )
+    report.add_issue(
+        participant="vp11",
+        code="missing_awakening_time",
+        day="D3",
+        message="Awakening is missing.",
+        proposed_action="use_manual_diary_awakening_time",
+        proposed_action_description="Use the awakening time from the manual diary.",
+    )
+    report.add_issue(
+        participant="vp12",
+        code="duplicate_scheduled_sample_events",
+        day="D1",
+        sample_position=1,
+        sample_id="tube-1",
+        message="Sample was scanned twice.",
+        proposed_action="keep_earliest_scan",
+        proposed_action_description="Keep the earliest scan.",
+    )
+    issues = report.issue_frame()
+    awakening_id = issues.loc[
+        issues.index.get_level_values("code") == "missing_awakening_time"
+    ].iloc[0]["issue_id"]
+    duplicate_id = issues.loc[
+        issues.index.get_level_values("code") == "duplicate_scheduled_sample_events"
+    ].iloc[0]["issue_id"]
+    refreshed = issues.copy()
+    refreshed.loc[refreshed["issue_id"].eq(duplicate_id), "resolution_status"] = (
+        "resolved"
+    )
+    calls = 0
+
+    def _convert(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        decisions = kwargs["issue_decisions"]
+        awakening_decision = decisions.loc[
+            decisions["issue_id"].eq(awakening_id), "user_decision"
+        ].iloc[0]
+        duplicate_decision = decisions.loc[
+            decisions["issue_id"].eq(duplicate_id), "user_decision"
+        ].iloc[0]
+        assert duplicate_decision == "accept"
+        if awakening_decision:
+            raise ValueError(
+                "Manual diary has no matching participant/day row for "
+                "'awakening_time': participant='vp11', day='D3'."
+            )
+        return pd.DataFrame(), {"issues": refreshed}
+
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=_convert,
+        manual_diary=pd.DataFrame(
+            {"awakening_time": [pd.Timestamp("2025-01-01 06:00")]},
+            index=pd.MultiIndex.from_tuples(
+                [("vp99", "D1")], names=["participant", "day"]
+            ),
+        ),
+    )
+    editor.refresh()
+
+    assert calls == 1
+    assert editor.grid.data["issue_id"].tolist() == [awakening_id]
+    assert editor._selected_issue_id == awakening_id
+    assert (
+        editor.decisions.loc[
+            editor.decisions["issue_id"].eq(awakening_id), "user_decision"
+        ].iloc[0]
+        == ""
+    )
+    assert (
+        editor.decisions.loc[
+            editor.decisions["issue_id"].eq(duplicate_id), "user_decision"
+        ].iloc[0]
+        == "accept"
+    )
+    assert "Refresh failed" not in editor._status.value
+    assert editor._status.value == "<b>1</b> unresolved issue"
+    assert not editor._refresh_button.disabled
+
+
+def test_interactive_issue_editor_preserves_leave_unresolved_after_refresh():
+    issues = _issue_frame(["missing_scheduled_sample_event"])
+
+    def _convert(*args, **kwargs):
+        decisions = kwargs["issue_decisions"]
+        assert decisions["user_decision"].iloc[0] == ""
+        return pd.DataFrame(), {"issues": issues}
+
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=_convert,
+    )
+    issue_id = str(issues.iloc[0]["issue_id"])
+    editor._set_decision(issue_id, "", "")
+    editor.refresh()
+
+    assert editor.grid.data["user_decision"].iloc[0] == ""
+    assert editor.decisions["user_decision"].iloc[0] == ""
+
+
+def test_interactive_issue_editor_displays_unexpected_callback_error():
+    issues = _issue_frame(["duplicate_scheduled_sample_events"])
+
+    def _convert(*args, **kwargs):
+        return pd.DataFrame(), {}
+
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=_convert,
+    )
+    editor.refresh()
+
+    assert "Refresh failed" in editor._status.value
+    assert "issues" in editor._status.value
+    assert not editor._refresh_button.disabled
 
 
 def test_interactive_issue_editor_reports_missing_optional_dependency(monkeypatch):

@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use CARWatch in scientific work, please cite the software and the associated article."
 type: software
 title: "CARWatch"
-version: 1.0.0
+version: 1.0.1
 date-released: 2026-08-01
 authors:
   - family-names: Richer
@@ -16,7 +16,7 @@ preferred-citation:
     - family-names: Richer
       given-names: Robert
     - family-names: Abel
-      given-names: Lena
+      given-names: Luca
     - family-names: Kuederle
       given-names: Arne
     - family-names: Eskofier

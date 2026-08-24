@@ -1,7 +1,7 @@
 [project]
 name = "carwatch"
-version = "1.0.0"
-description = "Registration-aware processing of CARWatch sampling logs and saliva data."
+version = "1.0.1"
+description = "Processing of CARWatch sampling logs and saliva data."
 authors = [
     {name = "Robert Richer", email = "robert.richer@fau.de"},
 ]

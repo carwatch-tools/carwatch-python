@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A submitted `drop_participant`, `drop_day`, or `drop_sample` could be silently
+  ignored when another submitted decision changed the issue that carried it, for
+  example by accepting an expected-sample override next to a duplicate scan. The
+  dropped participant, day, or sample then remained in the converted results,
+  also with `errors="raise"`. This affects 1.0.0 and 1.0.1. Recheck results made
+  with drop decisions: convert again and compare, or check that everything you
+  dropped is missing from the results.
+- A drop that cannot be applied now raises with `errors="raise"` and warns with
+  `errors="warn"`. This applies to a changed issue whose participant, day, or
+  sample is not part of the results, or whose day received or lost data through
+  a re-registration or collection-date decision, and to `drop_participant` on a
+  cohort-wide issue, which was ignored without notice before.
 - The interactive conversion-issue editor no longer always shows **Leave
   unresolved** in the decision dropdown, which resolves the known limitation
   listed under 1.0.1. It now shows the stored decision, and choosing **Leave

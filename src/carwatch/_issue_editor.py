@@ -57,6 +57,7 @@ class ConversionIssueEditor:
     _status: Any = field(init=False, repr=False)
     _refresh_button: Any = field(init=False, repr=False)
     _updating_controls: bool = field(default=False, init=False, repr=False)
+    _awaiting_values: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._widgets = _widget_dependencies()
@@ -88,6 +89,7 @@ class ConversionIssueEditor:
         if not incomplete.empty:
             self._show_missing_values(incomplete)
             return
+        self._awaiting_values = False
         self._refresh_button.disabled = True
         self._status.value = "<b>Refreshing remaining issues...</b>"
         try:
@@ -178,6 +180,7 @@ class ConversionIssueEditor:
         # A filtered grid may hide the row, so fill the detail panel first.
         self._select_issue(issue_id)
         self._jump_to_issue(issue_id)
+        self._awaiting_values = True
         self._status.value = (
             "<span style='color:#b42318'><b>Refresh failed:</b> "
             f"{html.escape(_missing_value_message(incomplete))} "
@@ -346,6 +349,9 @@ class ConversionIssueEditor:
             self._grid.set_cell_value_by_index("user_decision_value", row_index, value)
         if issue_id == self._selected_issue_id:
             self._update_value_hint()
+        if self._awaiting_values and _rows_missing_value(self._history).empty:
+            self._awaiting_values = False
+            self._update_status()
 
     def _clear_detail(self) -> None:
         self._updating_controls = True

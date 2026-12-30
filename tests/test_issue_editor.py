@@ -930,3 +930,26 @@ def test_interactive_issue_editor_names_every_issue_without_value():
 def _value_hint(editor):
     """Return the note displayed below the value control."""
     return editor.widget.children[1].children[1].children[3].value
+
+
+def test_interactive_issue_editor_clears_missing_value_status_once_complete():
+    issues = _issue_frame(["expected_sample_not_in_active_metadata"] * 2)
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=lambda *args, **kwargs: None,
+    )
+    for issue_id in issues["issue_id"]:
+        _select_issue_row(editor, issue_id)
+        _controls(editor)[0].label = "Override expected sample"
+    editor._refresh_button.click()
+    message = editor._status.value
+
+    _controls(editor)[1].value = "tube-7"
+    assert editor._status.value == message
+    _select_issue_row(editor, issues["issue_id"].iloc[1])
+    _controls(editor)[1].value = "  "
+    assert editor._status.value == message
+    _controls(editor)[1].value = "tube-8"
+
+    assert editor._status.value == "<b>2</b> unresolved issues"

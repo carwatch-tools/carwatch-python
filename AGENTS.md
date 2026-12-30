@@ -43,8 +43,8 @@ Non-negotiable:
   and 3.11.
 - Run every tool through uv without syncing: `uv run --no-sync <command>`. This also applies where `README.md` shows
   `uv sync` and `uv run`, which describe a fresh clone.
-- Do not create new environments, do not use `pip install`, and never run a plain `uv sync`: it can remove installed
-  extras such as `interactive`.
+- Do not create new environments, do not use `pip install`, and never run a plain `uv sync`: it can remove
+  undeclared packages or replace the shared editable install.
 - Ask before changing dependencies.
 - `uv.lock` is tracked although `.gitignore` lists it. A version bump changes it, so commit it together with
   `pyproject.toml`, `src/carwatch/__init__.py`, and `CITATION.cff`. Check the diff after
@@ -90,7 +90,9 @@ In a worktree, run each command with the variable prefix from "Git worktrees".
 - Format (also applies Ruff's safe fixes, `src` only): `uv run --no-sync poe format`
 - Lint (`src` only, fixes files in place): `uv run --no-sync poe lint`
 - Format and lint check as in CI, without changing files: `uv run --no-sync poe ci_check`
-- Clean documentation build (needs pandoc, runs the gallery examples): `uv run --no-sync poe docs_clean`
+- Clean documentation build (runs the gallery examples): `TMPDIR="$(mktemp -d)" uv run --no-sync poe docs_clean`. The
+  gallery scripts overwrite fixed paths below the temporary directory, so each build needs its own `TMPDIR`, set in the
+  same call (as the prefix in a worktree).
 
 `ci_check` covers only `src`. CI runs `ci_check` and `test`, but does not build the docs, so run `docs_clean` after
 changes to docstrings, `docs`, or `examples/gallery`.
@@ -113,7 +115,8 @@ Before finishing a task, run the relevant tests and `poe ci_check`, and report w
 
 ## Handoff between agents
 
-- Keep a `HANDOFF.md` in the root of your worktree (it is git-ignored, never commit it).
+- The implementing worker who owns the worktree maintains `HANDOFF.md` in its root (it is git-ignored, never commit
+  it). Read-only reviewers may read it but do not write it.
 - If it exists when you start, read it first and continue from there.
 - Update it after each meaningful step and before you stop for any reason (finished, blocked, usage or rate
   limit): goal, what is done, what is open, decisions made and why, commands/tests run with results, next step.
@@ -144,4 +147,6 @@ Every change goes through one of three lanes. When in doubt, take the stricter l
 - Never merge PRs, mark them ready for review, force-push, or delete remote branches.
 - Never commit generated files (`coverage.xml`, `.coverage`, `build`, `dist`, `docs/_build`, `docs/auto_examples`,
   `.ipynb_checkpoints`) or `HANDOFF.md`.
-- Stage explicit paths instead of using `git add -A`; check `git show --stat` before pushing.
+- Stage explicit paths instead of using `git add -A`; check `git show --stat`.
+- Before pushing, inspect the complete outgoing diff and all commit messages (`git log -p origin/main..HEAD`) for
+  private data and unrelated files.

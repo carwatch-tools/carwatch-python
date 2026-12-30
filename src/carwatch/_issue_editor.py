@@ -641,9 +641,11 @@ def _decision_options(row: pd.Series) -> list[tuple[str, str]]:
     participant = str(row["participant"])
     if participant != "__cohort__":
         options.append(("Drop participant", "drop_participant"))
-        if pd.notna(row.get("day")):
+        # Reports loaded from CSV hold blank cells as empty strings.
+        has_day = bool(_text(row.get("day")).strip())
+        if has_day:
             options.append(("Drop day", "drop_day"))
-        if pd.notna(row.get("day")) and pd.notna(row.get("sample_id")):
+        if has_day and _text(row.get("sample_id")).strip():
             options.append(("Drop sample", "drop_sample"))
     code = str(row["code"])
     if code == "expected_sample_not_in_active_metadata":

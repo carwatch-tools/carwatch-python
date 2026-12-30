@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   results of that refresh are not affected, but the stored `accept` applied the
   proposed action if the superseding decision was later removed from the saved
   decisions.
+- The editor no longer offers **Drop day** or **Drop sample** for issues without
+  a day or sample in reports loaded from CSV. Choosing one made the refresh
+  fail.
 
 ## [1.0.1] - 2026-08-24
 

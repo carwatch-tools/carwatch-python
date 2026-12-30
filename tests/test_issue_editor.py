@@ -655,3 +655,44 @@ def _issue_id(issues, day, sample_id):
 def _select_issue_row(editor, issue_id):
     """Select the grid row of one issue the way a keyboard selection does."""
     _select_row(editor, editor.grid.data["issue_id"].tolist().index(issue_id))
+
+
+def test_interactive_issue_editor_offers_same_decisions_after_csv_round_trip(tmp_path):
+    report = ConversionReport(
+        input_event_count=0,
+        input_participant_count=0,
+        input_source_file_count=0,
+    )
+    for participant, day, sample_id in [
+        (None, None, None),
+        ("vp01", None, None),
+        ("vp01", "D1", None),
+        ("vp01", "D1", "sample-1"),
+    ]:
+        report.add_issue(
+            participant=participant,
+            code="invalid_study_metadata",
+            day=day,
+            sample_id=sample_id,
+            message="Metadata is invalid.",
+            proposed_action="ignore_metadata_event",
+            proposed_action_description="Ignore the metadata event.",
+        )
+    issues = report.issue_frame()
+    path = tmp_path / "issues.csv"
+    issues.to_csv(path)
+
+    offered = []
+    for frame in [issues, cw.logs.load_conversion_issue_report(path)]:
+        editor = _issue_editor.ConversionIssueEditor(
+            raw_logs=pd.DataFrame(),
+            issues=frame,
+            convert=lambda *args, **kwargs: None,
+        )
+        options = {}
+        for issue_id in issues["issue_id"]:
+            _select_issue_row(editor, issue_id)
+            options[issue_id] = _controls(editor)[0].options
+        offered.append(options)
+
+    assert offered[1] == offered[0]

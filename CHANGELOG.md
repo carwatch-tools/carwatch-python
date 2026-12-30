@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) (+ the Migration Guide),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The interactive conversion-issue editor no longer always shows **Leave
+  unresolved** in the decision dropdown, which resolves the known limitation
+  listed under 1.0.1. It now shows the stored decision, and choosing **Leave
+  unresolved** clears a prefilled `accept` directly. Before, this had no effect
+  and the proposed action was still applied. If you meant to leave issues
+  unresolved in the editor, check your saved decisions, as converted results may
+  include those actions.
+- A stored decision that is not offered for an issue is shown as such in the
+  dropdown.
+
 ## [1.0.1] - 2026-08-24
 
 No numerical or scientific computations changed. After a refresh, the

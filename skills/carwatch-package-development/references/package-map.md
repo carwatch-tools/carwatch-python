@@ -26,5 +26,5 @@
 
 Run `uv run --no-sync poe ci_check` for Ruff format/lint checks, `uv run --no-sync poe test` for
 tests and coverage, and `uv run --no-sync poe docs_clean` after documentation changes.
-For release changes additionally run `uv build` and `twine check dist/*`.
+For release changes additionally run `uv build` and `uvx twine check dist/*`.
 In a git worktree, prefix each command as described in `AGENTS.md`.

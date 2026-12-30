@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) (+ the Migration Guide),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-08-24
+
+No numerical or scientific computations changed. After a refresh, the
+interactive conversion-issue editor can return an empty decision where 1.0.0
+returned `accept`. The final conversion with `errors="raise"` then stops at that
+issue instead of applying the proposed action.
+
+### Changed
+
+- When a diary-backed decision cannot be applied during **Refresh remaining
+  issues**, the interactive conversion-issue editor resets that issue to
+  **Leave unresolved**, applies the remaining decisions, and selects the issue
+  for manual correction instead of failing the whole refresh.
+- The editor shows a progress message and disables the refresh button while a
+  refresh is running.
+- Reworked the README and shortened the package description.
+
+### Fixed
+
+- Decisions cleared to **Leave unresolved** (empty `user_decision`) are kept for
+  issues that are still unresolved after a refresh. Previously, the refresh
+  restored the default `accept`, so the final conversion could apply a proposed
+  action that the user had cleared. Known limitation: the decision control shows
+  **Leave unresolved** also for issues whose stored decision is still the default
+  `accept`. Check `user_decision` in the grid; to clear it, select another option
+  first and then **Leave unresolved**.
+- Selecting grid rows with the arrow keys updates the issue details and
+  decision controls.
+- Errors raised while the editor updates its table after a refresh are shown in
+  the editor status.
+- Corrected an author's given name in the preferred citation in `CITATION.cff`.
+
 ## [1.0.0] - 2026-08-01
 
 ### Added

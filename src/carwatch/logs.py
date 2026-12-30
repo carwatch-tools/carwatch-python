@@ -365,7 +365,8 @@ def convert_raw_logs_to_study_manager_summary(
     ------
     carwatch.exceptions.SchemaError
         If input schemas are invalid or an unresolved anomaly is encountered
-        with ``errors="raise"``.
+        with ``errors="raise"``, including a submitted drop that cannot be
+        applied.
     ValueError
         If issue decisions, parameter values, diary timestamps, or fallback
         schedules are invalid.
@@ -428,6 +429,15 @@ def convert_raw_logs_to_study_manager_summary(
     - ``override_expected_sample`` with an exact, case-sensitive registered
       sample ID in ``user_decision_value``;
     - ``change`` with an issue-specific ``user_decision_value``.
+
+    Another submitted correction can change the issue that carries a drop, so
+    that its ``issue_id`` is not reproduced. The drop is then applied from the
+    ``participant``, ``day``, and ``sample_id`` of the submitted row, so keep
+    these columns unchanged. A drop is not applied if its participant, day, or
+    sample is not part of the results, if a re-registration or collection-date
+    decision moved data into or out of the day, or if ``drop_participant`` is
+    set on a cohort-wide issue. ``errors="raise"`` then raises, and
+    ``errors="warn"`` warns and keeps the data.
 
     Supported ``change`` values are:
 
@@ -523,6 +533,7 @@ def convert_raw_logs_to_study_manager_summary(
                 manual_diary=diary,
                 timezone=model.events["timestamp"].dt.tz,
                 errors=errors,
+                report=report,
             )
         if check_compliance:
             result = _add_sampling_compliance(
@@ -1470,7 +1481,7 @@ def _resolve_collection_date_issue(
             reported_dates=dates,
             schedule=schedule,
         )
-        _apply_collection_date_mapping(
+        report.moved_days |= _apply_collection_date_mapping(
             mapping,
             participant=participant,
             scans=scans,
@@ -1556,7 +1567,12 @@ def _apply_collection_date_mapping(
     events: pd.DataFrame,
     schedule: pd.DataFrame,
     protocol: Sequence,
-) -> None:
+) -> set[tuple[str, str]]:
+    """Move scans and events to their mapped days.
+
+    Returns the participant days that lost or received data.
+    """
+    moved_days: set[tuple[str, str]] = set()
     for collection_date, target_day in mapping.items():
         scan_mask = scans["participant"].eq(participant) & scans[
             "sampling_time"
@@ -1577,6 +1593,8 @@ def _apply_collection_date_mapping(
         target_registration_day = int(target_context["registration_day"])
         target_config = protocol[target_registration - 1]
         source_files = sorted(date_scans["source_file"].dropna().astype(str).unique())
+        for source_day in set(date_scans["day"].astype(str)) - {target_day}:
+            moved_days |= {(participant, source_day), (participant, target_day)}
 
         for row_index, scan in date_scans.iterrows():
             source_ids = tuple(str(value) for value in scan["_active_saliva_ids"])
@@ -1636,6 +1654,7 @@ def _apply_collection_date_mapping(
             schedule.at[schedule_index, "source_files"] = tuple(
                 dict.fromkeys([*existing_sources, *source_files])
             )
+    return moved_days
 
 
 def _multiple_collection_date_details(
@@ -2224,19 +2243,44 @@ def _apply_issue_decisions(
     manual_diary: pd.DataFrame | None,
     timezone,
     errors: str,
+    report: ConversionReport,
 ) -> pd.DataFrame:
+    lost_drops = report.unreproduced_drops()
     selected = issues.reset_index().loc[
         lambda frame: frame["user_decision"].fillna("").ne("")
     ]
     if selected.empty:
         return summary
     result = summary.copy()
-    dropped_participants = {
-        str(row["participant"])
-        for _, row in selected.iterrows()
-        if row["user_decision"] == "drop_participant"
-        and row["participant"] != "__cohort__"
-    }
+    dropped_participants: set[str] = set()
+    for _, row in selected.loc[
+        selected["user_decision"].eq("drop_participant")
+    ].iterrows():
+        if row["participant"] != "__cohort__":
+            dropped_participants.add(str(row["participant"]))
+            continue
+        _reject_drop(
+            report,
+            "drop_participant",
+            ("__cohort__",),
+            "the issue concerns the whole cohort, not one participant",
+            errors=errors,
+            issue_id=row["issue_id"],
+        )
+    for decision, context in lost_drops:
+        if decision != "drop_participant":
+            continue
+        participant = str(context["participant"])
+        if participant in set(schedule["participant"]):
+            dropped_participants.add(participant)
+        else:
+            _reject_drop(
+                report,
+                decision,
+                (participant,),
+                "the participant is not part of the results",
+                errors=errors,
+            )
     result = result.drop(index=list(dropped_participants), errors="ignore")
 
     dropped_days: set[tuple[str, str]] = set()
@@ -2316,6 +2360,29 @@ def _apply_issue_decisions(
                     "context."
                 )
             awakening_changes.append((participant, row))
+
+    # Days before samples: a dropped day already covers its samples.
+    for scope, dropped, keys in (
+        ("drop_day", dropped_days, ("participant", "day")),
+        ("drop_sample", dropped_samples, ("participant", "day", "sample_id")),
+    ):
+        for decision, context in lost_drops:
+            if decision != scope:
+                continue
+            target = tuple(str(context[key] or "") for key in keys)
+            if (
+                target[0] in dropped_participants
+                or target[:2] in dropped_days
+                or target in dropped
+            ):
+                continue
+            reason = _lost_drop_conflict(
+                target, schedule=schedule, moved_days=report.moved_days
+            )
+            if reason is None:
+                dropped.add(target)
+            else:
+                _reject_drop(report, decision, target, reason, errors=errors)
 
     for participant, day in dropped_days:
         if participant not in result.index:
@@ -2399,6 +2466,50 @@ def _apply_issue_decisions(
                 stacklevel=3,
             )
     return result
+
+
+def _lost_drop_conflict(
+    target: tuple[str, ...],
+    *,
+    schedule: pd.DataFrame,
+    moved_days: set[tuple[str, str]],
+) -> str | None:
+    """Explain why an unreproduced day or sample drop cannot be applied."""
+    matches = schedule
+    for column, value in zip(("participant", "day", "sample_id"), target):
+        matches = matches.loc[matches[column].astype(str).eq(value)]
+    if matches.empty:
+        return "the results contain no such participant, day, or sample"
+    if target[:2] in moved_days:
+        return (
+            "another submitted decision moves data into or out of this day, so the "
+            "day may no longer hold the data the drop was chosen for"
+        )
+    return None
+
+
+def _reject_drop(
+    report: ConversionReport,
+    decision: str,
+    target: tuple[str, ...],
+    reason: str,
+    *,
+    errors: str,
+    issue_id: str | None = None,
+) -> None:
+    """Raise or warn about a submitted drop that is not applied."""
+    report.reject_drop(target, issue_id=issue_id)
+    context = ", ".join(
+        f"{name}={value!r}"
+        for name, value in zip(("participant", "day", "sample_id"), target)
+    )
+    message = (
+        f"Submitted {decision!r} was not applied: {context}: {reason}. Set the drop "
+        "on an issue of the current report or clear the decision."
+    )
+    if errors == "raise":
+        raise SchemaError(message)
+    warnings.warn(message, UserWarning, stacklevel=4)
 
 
 def _parse_manual_awakening_time(

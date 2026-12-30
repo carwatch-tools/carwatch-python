@@ -137,6 +137,7 @@ class ConversionReport:
     drop_samples: set[tuple[str, str, str]] = field(default_factory=set)
     collection_date_changes: dict[tuple[str, str], str] = field(default_factory=dict)
     issues: list[dict[str, Any]] = field(default_factory=list)
+    moved_days: set[tuple[str, str]] = field(default_factory=set)
     _issue_occurrences: Counter[str] = field(default_factory=Counter)
     _encountered_decisions: set[str] = field(default_factory=set)
 
@@ -229,18 +230,7 @@ class ConversionReport:
         explicit_decision = self.decisions.get(issue_id, IssueDecision())
         if explicit_decision:
             self._encountered_decisions.add(issue_id)
-        decision = explicit_decision
-        if not decision and participant in self.drop_participants:
-            decision = IssueDecision("drop_participant")
-        if not decision and day is not None and (participant, day) in self.drop_days:
-            decision = IssueDecision("drop_day")
-        if (
-            not decision
-            and day is not None
-            and sample_id is not None
-            and (participant, day, sample_id) in self.drop_samples
-        ):
-            decision = IssueDecision("drop_sample")
+        decision = explicit_decision or self._covering_drop(participant, day, sample_id)
         if explicit_decision:
             resolution_status = "resolved"
         elif decision:
@@ -267,6 +257,54 @@ class ConversionReport:
             }
         )
         return decision
+
+    def _covering_drop(
+        self, participant: str, day: str | None, sample_id: str | None
+    ) -> IssueDecision:
+        """Return the submitted drop covering an issue with this context, if any."""
+        if participant in self.drop_participants:
+            return IssueDecision("drop_participant")
+        if (participant, day) in self.drop_days:
+            return IssueDecision("drop_day")
+        if (participant, day, sample_id) in self.drop_samples:
+            return IssueDecision("drop_sample")
+        return IssueDecision()
+
+    def unreproduced_drops(self) -> list[tuple[str, dict[str, Any]]]:
+        """Return submitted drops whose issue was not reproduced in this pass.
+
+        A submitted correction can change the details, and thus the ID, of an
+        issue that carries a drop. The drop then has to be applied from the
+        context of the submitted row.
+        """
+        self.validate_decisions_encountered()
+        return [
+            (str(decision), self.decision_contexts[issue_id])
+            for issue_id, decision in sorted(self.decisions.items())
+            if decision in {"drop_participant", "drop_day", "drop_sample"}
+            and issue_id not in self._encountered_decisions
+        ]
+
+    def reject_drop(self, target: tuple, *, issue_id: str | None = None) -> None:
+        """Stop reporting issues as covered by a drop that was not applied.
+
+        ``target`` is ``(participant,)``, ``(participant, day)``, or
+        ``(participant, day, sample_id)``.
+        """
+        if len(target) == 1:
+            self.drop_participants.discard(target[0])
+        elif len(target) == 2:
+            self.drop_days.discard(target)
+        else:
+            self.drop_samples.discard(target)
+        for issue in self.issues:
+            if issue["issue_id"] == issue_id or (
+                issue["resolution_status"] == "superseded"
+                and not self._covering_drop(
+                    issue["participant"], issue["day"], issue["sample_id"]
+                )
+            ):
+                issue["resolution_status"] = "unresolved"
 
     def validate_decisions_encountered(self) -> None:
         """Reject decisions that do not belong to the current raw logs."""

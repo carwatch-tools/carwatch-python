@@ -3188,3 +3188,257 @@ def test_metadata_free_conversion_report_is_not_supported(tmp_path):
             cw.io.load_raw_logs(path),
             create_report=True,
         )
+
+
+def _changing_duplicate_case(tmp_path):
+    """Accepting the sample override changes the ID of the duplicate issue."""
+    path = tmp_path / "carwatch_demo_01_20250615.csv"
+    content = _log_line(
+        _epoch_ms("2025-06-15 05:55"), "study_metadata", _study_metadata(["a", "b"])
+    )
+    for time, expected, recorded, barcode in [
+        ("06:00", "a", "a", "101"),
+        ("06:10", "a", "b", "102"),
+        ("06:30", "bad", "b", "103"),
+    ]:
+        content += _log_line(
+            _epoch_ms(f"2025-06-15 {time}"),
+            "barcode_scanned",
+            {
+                "sample_expected": expected,
+                "sample_scanned": recorded,
+                "barcode_value": barcode,
+            },
+        )
+    path.write_text(content)
+    return cw.io.load_raw_logs(path)
+
+
+def _first_pass_issues(raw_logs):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True
+        )
+    return report["issues"].copy()
+
+
+def _csv_roundtrip(decisions, tmp_path):
+    path = tmp_path / "decisions.csv"
+    decisions.to_csv(path)
+    return cw.logs.load_conversion_issue_report(path)
+
+
+@pytest.mark.parametrize("errors", ["raise", "warn"])
+@pytest.mark.parametrize(
+    "drop", ["drop_participant", "drop_day", "drop_sample", "accept"]
+)
+def test_drop_applies_when_another_decision_changes_its_issue_id(
+    tmp_path, drop, errors
+):
+    raw_logs = _changing_duplicate_case(tmp_path)
+    decisions = _first_pass_issues(raw_logs)
+    duplicate = _issue_mask(decisions, "duplicate_scheduled_sample_events")
+    decisions.loc[duplicate, "user_decision"] = drop
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore" if drop == "accept" else "error")
+        result, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn" if drop == "accept" else errors,
+            create_report=True,
+            issue_decisions=_csv_roundtrip(decisions, tmp_path),
+        )
+
+    first_time = pd.Timestamp("2025-06-15 06:00", tz="Europe/Berlin")
+    second_time = pd.Timestamp("2025-06-15 06:30", tz="Europe/Berlin")
+    summary = report["summary"]
+    if drop == "drop_participant":
+        assert result.empty
+        assert summary["output_participant_count"] == 0
+        assert summary["recorded_sample_event_count"] == 0
+    elif drop == "drop_day":
+        assert result.index.tolist() == ["01"]
+        assert result.loc["01", "D1"].isna().all()
+        assert summary["recorded_sample_event_count"] == 0
+    elif drop == "drop_sample":
+        assert result.loc["01", ("D1", "a")].isna().all()
+        assert result.loc["01", ("D1", "b", "sampling_time")] == second_time
+        assert result.loc["01", ("D1", "b", "barcode")] == "103"
+        assert summary["recorded_sample_event_count"] == 1
+    else:
+        # No drop: the changed duplicate issue stays unresolved as before.
+        assert pd.isna(result.loc["01", ("D1", "a", "sampling_time")])
+        assert result.loc["01", ("D1", "a", "sample_position")] == 1
+        assert result.loc["01", ("D1", "b", "sampling_time")] == second_time
+        assert result.loc["01", ("D1", "day", "date")] == first_time.normalize()
+        assert summary["recorded_sample_event_count"] == 1
+    statuses = report["issues"]["resolution_status"]
+    changed = _issue_mask(report["issues"], "duplicate_scheduled_sample_events")
+    assert statuses[changed].tolist() == [
+        "unresolved" if drop == "accept" else "superseded"
+    ]
+    assert statuses[~changed].tolist() == ["resolved"]
+
+
+def test_accepted_drop_day_proposal_is_not_lost_silently(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250615.csv"
+    content = _log_line(
+        _epoch_ms("2025-06-15 05:55"), "study_metadata", _study_metadata(["a", "b"])
+    )
+    for time, expected in [("06:30", "bad"), ("06:40", "a")]:
+        content += _log_line(
+            _epoch_ms(f"2025-06-15 {time}"),
+            "barcode_scanned",
+            {
+                "sample_expected": expected,
+                "sample_scanned": "b" if expected == "bad" else "a",
+            },
+        )
+    path.write_text(content)
+    raw_logs = cw.io.load_raw_logs(path)
+    decisions = _first_pass_issues(raw_logs)
+    override = _issue_mask(decisions, "expected_sample_not_in_active_metadata")
+    decisions.loc[~override, "user_decision"] = ""
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True, issue_decisions=decisions
+        )
+    proposal = report["issues"].loc[
+        _issue_mask(report["issues"], "non_increasing_sampling_times")
+    ]
+    assert proposal["proposed_action"].tolist() == ["drop_day"]
+    assert proposal["resolution_status"].tolist() == ["unresolved"]
+
+
+def _override_moves_data_into_dropped_day(tmp_path):
+    raw_logs = _registration_override_case(tmp_path)
+    decisions = _first_pass_issues(raw_logs)
+    decisions["user_decision"] = ""
+    override = _issue_mask(decisions, "possible_reregistration")
+    decisions.loc[override, "user_decision"] = "change"
+    decisions.loc[override, "user_decision_value"] = '{"registration": 2}'
+    empty_day = _issue_mask(decisions, "missing_scheduled_sample_event") & (
+        decisions.index.get_level_values("day") == "D2"
+    )
+    first = list(empty_day).index(True)
+    decisions.iloc[first, decisions.columns.get_loc("user_decision")] = "drop_day"
+    return raw_logs, decisions
+
+
+def test_lost_drop_day_does_not_remove_data_moved_by_another_decision(tmp_path):
+    raw_logs, decisions = _override_moves_data_into_dropped_day(tmp_path)
+
+    with pytest.raises(SchemaError, match="'drop_day' was not applied.*day='D2'"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="raise", issue_decisions=decisions
+        )
+    with pytest.warns(UserWarning, match="moves data into or out of this day"):
+        result, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True, issue_decisions=decisions
+        )
+
+    assert result.loc["01", ("D2", "next-x", "barcode")] == "201"
+    statuses = report["issues"]["resolution_status"]
+    assert "superseded" not in statuses.tolist()
+
+
+def test_lost_drop_day_does_not_remove_data_moved_by_date_mapping(tmp_path):
+    path = tmp_path / "carwatch_demo_01_20250615.csv"
+    content = _log_line(
+        _epoch_ms("2025-06-15 05:55"),
+        "study_metadata",
+        _study_metadata(["a"], study_days=2),
+    )
+    for date, barcode in [("2025-06-15", "101"), ("2025-06-16", "201")]:
+        content += _log_line(
+            _epoch_ms(f"{date} 06:00"),
+            "barcode_scanned",
+            {
+                "sample_expected": "a",
+                "sample_scanned": "a",
+                "barcode_value": barcode,
+            },
+        )
+    path.write_text(content)
+    raw_logs = cw.io.load_raw_logs(path)
+    decisions = _first_pass_issues(raw_logs)
+    decisions["user_decision"] = ""
+    dates = _issue_mask(decisions, "multiple_collection_dates")
+    decisions.loc[dates, "user_decision"] = "change"
+    decisions.loc[dates, "user_decision_value"] = (
+        '{"2025-06-15":"D1","2025-06-16":"D2"}'
+    )
+    empty_day = _issue_mask(decisions, "missing_scheduled_sample_event")
+    decisions.loc[empty_day, "user_decision"] = "drop_day"
+
+    with pytest.raises(SchemaError, match="'drop_day' was not applied"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="raise", issue_decisions=decisions
+        )
+    with pytest.warns(UserWarning, match="'drop_day' was not applied"):
+        result = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", issue_decisions=decisions
+        )
+    assert result.loc["01", ("D2", "a", "barcode")] == "201"
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "drop"),
+    [
+        ("day", "D9", "drop_day"),
+        ("day", "", "drop_day"),
+        ("sample_id", "zz", "drop_sample"),
+    ],
+)
+def test_lost_drop_without_a_target_is_reported(tmp_path, column, value, drop):
+    raw_logs = _changing_duplicate_case(tmp_path)
+    decisions = _first_pass_issues(raw_logs).reset_index()
+    stale = decisions["code"].eq("duplicate_scheduled_sample_events")
+    decisions.loc[stale, "user_decision"] = drop
+    decisions.loc[stale, column] = value
+
+    with pytest.warns(UserWarning, match=f"'{drop}' was not applied"):
+        result = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", issue_decisions=decisions
+        )
+
+    assert result.loc["01", ("D1", "b", "barcode")] == "103"
+
+
+def test_drop_participant_on_a_cohort_issue_is_reported(tmp_path):
+    paths = []
+    for participant, order in [("01", ["a", "b"]), ("02", ["b", "a"])]:
+        path = tmp_path / f"carwatch_demo_{participant}_20250615.csv"
+        content = ""
+        for hour, sample in enumerate(order, start=6):
+            content += _log_line(
+                _epoch_ms(f"2025-06-{10 + hour} 05:55"),
+                "study_metadata",
+                _study_metadata([sample]),
+            )
+            content += _log_line(
+                _epoch_ms(f"2025-06-{10 + hour} 06:00"),
+                "barcode_scanned",
+                {"sample_expected": sample, "sample_scanned": sample},
+            )
+        path.write_text(content)
+        paths.append(path)
+    raw_logs = cw.io.load_raw_logs(paths)
+    decisions = _first_pass_issues(raw_logs)
+    cohort = _issue_mask(decisions, "ambiguous_protocol_order")
+    assert cohort.any()
+    decisions.loc[cohort, "user_decision"] = "drop_participant"
+
+    with pytest.raises(SchemaError, match="whole cohort"):
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="raise", issue_decisions=decisions
+        )
+    with pytest.warns(UserWarning, match="whole cohort"):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True, issue_decisions=decisions
+        )
+    cohort_status = report["issues"].loc[
+        _issue_mask(report["issues"], "ambiguous_protocol_order"), "resolution_status"
+    ]
+    assert cohort_status.eq("unresolved").all()

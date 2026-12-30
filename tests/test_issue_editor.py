@@ -492,6 +492,53 @@ def test_interactive_issue_editor_clears_default_decision(tmp_path, refresh):
     assert samples["sampling_time"].isna().sum() == 1
 
 
+def test_interactive_issue_editor_controls_follow_browsed_issue():
+    issues = _issue_frame(["missing_scheduled_sample_event"] * 3)
+    issues["user_decision"] = ["change", "", "accept"]
+    issues["user_decision_value"] = ["use_default", "", ""]
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=lambda *args, **kwargs: None,
+    )
+    before = editor.decisions
+    expected = [("change", "use_default"), ("", ""), ("accept", "")]
+
+    for row in [0, 1, 2, 0, 2, 1, 0]:
+        _select_row(editor, row)
+
+        dropdown, value_control = _controls(editor)
+        assert (dropdown.value, value_control.value) == expected[row]
+        assert value_control.disabled == (expected[row][0] != "change")
+        assert_frame_equal(editor.decisions, before)
+
+
+def test_interactive_issue_editor_resets_controls_when_refresh_resolves_all():
+    issues = _issue_frame(["missing_scheduled_sample_event"])
+    issues["user_decision"] = "change"
+    issues["user_decision_value"] = "use_default"
+    resolved = issues.assign(resolution_status="resolved")
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=lambda *args, **kwargs: (pd.DataFrame(), {"issues": resolved}),
+    )
+    before = editor.decisions[["user_decision", "user_decision_value"]]
+    _select_row(editor, 0)
+
+    editor._refresh_button.click()
+
+    dropdown, value_control = _controls(editor)
+    assert editor.grid.data.empty
+    assert dropdown.options == (("Select an issue", ""),)
+    assert dropdown.value == ""
+    assert value_control.value == ""
+    assert value_control.disabled
+    assert_frame_equal(
+        editor.decisions[["user_decision", "user_decision_value"]], before
+    )
+
+
 def _select_row(editor, row):
     """Select one grid row the way a keyboard selection does."""
     editor.grid.selections = [{"r1": row, "c1": 0, "r2": row, "c2": 0}]

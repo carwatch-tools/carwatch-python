@@ -24,6 +24,7 @@
 
 ## Required checks
 
-Run `uv run poe ci_check` for Ruff format/lint checks, `uv run poe test` for
-tests and coverage, and `uv run poe docs_clean` after documentation changes.
+Run `uv run --no-sync poe ci_check` for Ruff format/lint checks, `uv run --no-sync poe test` for
+tests and coverage, and `uv run --no-sync poe docs_clean` after documentation changes.
 For release changes additionally run `uv build` and `twine check dist/*`.
+In a git worktree, prefix each command as described in `AGENTS.md`.

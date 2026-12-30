@@ -55,10 +55,12 @@ executes actions. Keep issue IDs stable when modifying wording or proposals.
 ## Validate
 
 ```bash
-uv run poe ci_check
-uv run poe test
-uv run poe docs_clean
+uv run --no-sync poe ci_check
+uv run --no-sync poe test
+uv run --no-sync poe docs_clean
 ```
+
+In a git worktree, prefix each command as described in `AGENTS.md`.
 
 Run only the relevant notebook when it is changed, then run its complete
 workflow before release-level changes. Do not claim that generated examples,

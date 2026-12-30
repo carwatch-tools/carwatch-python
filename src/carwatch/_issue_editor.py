@@ -377,9 +377,11 @@ def _preserve_unresolved_decisions(
     current = normalize_issue_decisions(refreshed).reset_index()
     if "resolution_status" not in current:
         return normalize_issue_decisions(current)
-    unresolved = current["resolution_status"].eq("unresolved")
+    # A superseded issue has no submitted decision either, so the report holds
+    # the advisory default for it as well.
+    undecided = current["resolution_status"].isin(["unresolved", "superseded"])
     known = current["issue_id"].isin(previous.index)
-    for row_index in current.index[unresolved & known]:
+    for row_index in current.index[undecided & known]:
         issue_id = str(current.at[row_index, "issue_id"])
         current.at[row_index, "user_decision"] = previous.at[issue_id, "user_decision"]
         current.at[row_index, "user_decision_value"] = previous.at[

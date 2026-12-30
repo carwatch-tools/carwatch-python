@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   include those actions.
 - A stored decision that is not offered for an issue is shown as such in the
   dropdown.
+- A decision cleared to **Leave unresolved** in the editor stays cleared when
+  another decision supersedes the issue, for example **Drop participant** on
+  another issue. Before, the refresh stored it as `accept` again. The converted
+  results of that refresh are not affected, but the stored `accept` applied the
+  proposed action if the superseding decision was later removed from the saved
+  decisions.
 
 ## [1.0.1] - 2026-08-24
 

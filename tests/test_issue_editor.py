@@ -568,3 +568,90 @@ def _issue_frame(codes):
             proposed_action_description="Use the sampling time from the manual diary.",
         )
     return report.issue_frame()
+
+
+@pytest.mark.parametrize("superseding_decision", ["Drop participant", "Drop day"])
+def test_interactive_issue_editor_keeps_cleared_decision_of_superseded_issue(
+    tmp_path, superseding_decision
+):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+    cleared_id = _issue_id(issues, "D2", "S1")
+    superseding_id = _issue_id(issues, "D2", "S3")
+
+    _select_issue_row(editor, cleared_id)
+    _controls(editor)[0].label = "Leave unresolved"
+    _select_issue_row(editor, superseding_id)
+    _controls(editor)[0].label = superseding_decision
+    editor._refresh_button.click()
+
+    assert "Refresh failed" not in editor._status.value
+    decisions = editor.decisions
+    _assert_superseded_and_cleared(decisions, cleared_id)
+    cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs, errors="raise", issue_decisions=decisions, manual_diary=diary
+    )
+
+
+def test_interactive_issue_editor_keeps_cleared_decision_of_dropped_sample():
+    def _report(decisions=None):
+        report = ConversionReport.from_raw_logs(
+            pd.DataFrame(), issue_decisions=decisions
+        )
+        for code in [
+            "duplicate_scheduled_sample_events",
+            "missing_scheduled_sample_event",
+        ]:
+            report.add_issue(
+                participant="vp01",
+                code=code,
+                day="D1",
+                sample_position=1,
+                sample_id="sample-1",
+                message=code,
+                proposed_action="use_manual_diary_sampling_time",
+                proposed_action_description="Use the diary sampling time.",
+            )
+        report.validate_decisions_encountered()
+        return report.issue_frame()
+
+    def _convert(*args, **kwargs):
+        return pd.DataFrame(), {"issues": _report(kwargs["issue_decisions"])}
+
+    issues = _report()
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=_convert,
+    )
+    superseding_id, cleared_id = issues["issue_id"]
+
+    _select_issue_row(editor, cleared_id)
+    _controls(editor)[0].label = "Leave unresolved"
+    _select_issue_row(editor, superseding_id)
+    _controls(editor)[0].label = "Drop sample"
+    editor._refresh_button.click()
+
+    assert "Refresh failed" not in editor._status.value
+    _assert_superseded_and_cleared(editor.decisions, cleared_id)
+    _report(editor.decisions)
+
+
+def _assert_superseded_and_cleared(decisions, issue_id):
+    row = decisions.loc[decisions["issue_id"].eq(issue_id)].iloc[0]
+    assert row["resolution_status"] == "superseded"
+    assert row["user_decision"] == ""
+    assert row["user_decision_value"] == ""
+
+
+def _issue_id(issues, day, sample_id):
+    frame = issues.reset_index()
+    matches = frame["day"].eq(day) & frame["sample_id"].eq(sample_id)
+    return frame.loc[matches.fillna(False), "issue_id"].item()
+
+
+def _select_issue_row(editor, issue_id):
+    """Select the grid row of one issue the way a keyboard selection does."""
+    _select_row(editor, editor.grid.data["issue_id"].tolist().index(issue_id))

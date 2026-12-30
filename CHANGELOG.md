@@ -18,11 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A stored decision that is not offered for an issue is shown as such in the
   dropdown.
 - A decision cleared to **Leave unresolved** in the editor stays cleared when
-  another decision supersedes the issue, for example **Drop participant** on
-  another issue. Before, the refresh stored it as `accept` again. The converted
-  results of that refresh are not affected, but the stored `accept` applied the
-  proposed action if the superseding decision was later removed from the saved
-  decisions.
+  another decision, such as **Drop participant** on another issue, supersedes
+  the issue. Before, a refresh stored it as `accept` again. Applying it in the
+  next conversion could change the issue that carried the drop, so the drop was
+  silently lost and the dropped participant or day appeared in the converted
+  results. Check that dropped participants and days are absent from results
+  prepared with the editor.
 - The editor no longer offers **Drop day** or **Drop sample** for issues without
   a day or sample in reports loaded from CSV. Choosing one made the refresh
   fail.

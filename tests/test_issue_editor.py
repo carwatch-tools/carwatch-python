@@ -9,6 +9,7 @@ import carwatch as cw
 from carwatch import _issue_editor
 from carwatch._conversion_report import ConversionReport
 from carwatch.exceptions import SchemaError
+from tests.test_io_logs import _epoch_ms, _log_line, _study_metadata
 
 
 def _editor_data(tmp_path):
@@ -637,6 +638,141 @@ def test_interactive_issue_editor_keeps_cleared_decision_of_dropped_sample():
     assert "Refresh failed" not in editor._status.value
     _assert_superseded_and_cleared(editor.decisions, cleared_id)
     _report(editor.decisions)
+
+
+@pytest.mark.parametrize("refreshes", [1, 2])
+@pytest.mark.parametrize(
+    ("superseding_decision", "expected"),
+    [
+        ("Drop participant", {}),
+        ("Drop day", {("01", "D1", "a"): None, ("01", "D1", "b"): None}),
+    ],
+)
+def test_interactive_issue_editor_keeps_drop_that_supersedes_cleared_decision(
+    tmp_path, superseding_decision, expected, refreshes
+):
+    raw_logs = _scan_logs(
+        tmp_path,
+        [("06:00", "a", "a"), ("06:10", "a", "b"), ("06:30", "bad", "b")],
+    )
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, _advisory_issues(raw_logs), check_compliance=False
+    )
+    _select_code_row(editor, "expected_sample_not_in_active_metadata")
+    _controls(editor)[0].label = "Leave unresolved"
+    _select_code_row(editor, "duplicate_scheduled_sample_events")
+    _controls(editor)[0].label = superseding_decision
+
+    for _ in range(refreshes):
+        editor._refresh_button.click()
+        assert "Refresh failed" not in editor._status.value
+
+    final = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="raise",
+        issue_decisions=editor.decisions,
+        check_compliance=False,
+    )
+    times = {}
+    if not final.empty:
+        samples = cw.logs.extract_sample_events_from_summary(final)
+        times = {
+            key: None if pd.isna(value) else value
+            for key, value in samples["sampling_time"].items()
+        }
+    assert times == expected
+    assert final.index.tolist() == sorted({key[0] for key in expected})
+
+
+def test_interactive_issue_editor_keeps_cleared_decision_under_sample_drop(tmp_path):
+    raw_logs = _scan_logs(
+        tmp_path,
+        [("06:00", "bad1", "a"), ("06:10", "bad2", "a"), ("06:30", "b", "b")],
+    )
+    convert = cw.logs.convert_raw_logs_to_study_manager_summary
+    issues = _advisory_issues(raw_logs)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, check_compliance=False
+    )
+    for issue_id in issues["issue_id"]:
+        _select_issue_row(editor, issue_id)
+        _controls(editor)[0].label = "Override expected sample"
+        _controls(editor)[1].value = "a"
+    editor._refresh_button.click()
+    _select_code_row(editor, "duplicate_scheduled_sample_events")
+    duplicate_id = editor._selected_issue_id
+    _controls(editor)[0].label = "Leave unresolved"
+    # An older report, made from an export without the two scans, lists sample a
+    # as missing. Its row is added by hand with a sample drop.
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    older = _advisory_issues(_scan_logs(earlier, [("06:30", "b", "b")]))
+    missing = older.loc[
+        older.index.get_level_values("code") == "missing_scheduled_sample_event"
+    ].assign(user_decision="drop_sample")
+    path = tmp_path / "issues.csv"
+    pd.concat([editor.decisions, missing]).to_csv(path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs,
+        cw.logs.load_conversion_issue_report(path),
+        check_compliance=False,
+    )
+
+    for _ in range(2):
+        editor._refresh_button.click()
+
+        assert "Refresh failed" not in editor._status.value
+        _assert_superseded_and_cleared(editor.decisions, duplicate_id)
+        final = convert(
+            raw_logs,
+            errors="raise",
+            issue_decisions=editor.decisions,
+            check_compliance=False,
+        )
+        samples = cw.logs.extract_sample_events_from_summary(final)
+        times = samples["sampling_time"].droplevel(["participant", "day"])
+        assert pd.isna(times["a"])
+        assert times["b"] == pd.Timestamp("2025-05-15 06:30", tz="Europe/Berlin")
+
+
+def _scan_logs(tmp_path, scans):
+    """Load one day of a registration with samples a and b."""
+    lines = [
+        _log_line(
+            _epoch_ms("2025-05-15 05:50"),
+            "study_metadata",
+            _study_metadata(["a", "b"], study_name="test-study"),
+        ),
+        _log_line(_epoch_ms("2025-05-15 05:55"), "spontaneous_awakening", {"id": 0}),
+    ]
+    for time, expected, recorded in scans:
+        lines.append(
+            _log_line(
+                _epoch_ms(f"2025-05-15 {time}"),
+                "barcode_scanned",
+                {"sample_expected": expected, "sample_scanned": recorded},
+            )
+        )
+    path = tmp_path / "carwatch_demo_01_20250515.csv"
+    path.write_text("".join(lines))
+    return cw.io.load_raw_logs(path)
+
+
+def _advisory_issues(raw_logs, **kwargs):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            create_report=True,
+            check_compliance=False,
+            **kwargs,
+        )
+    return report["issues"]
+
+
+def _select_code_row(editor, code):
+    _select_row(editor, editor.grid.data["code"].tolist().index(code))
 
 
 def _assert_superseded_and_cleared(decisions, issue_id):

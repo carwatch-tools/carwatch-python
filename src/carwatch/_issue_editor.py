@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import html
 import json
 import re
@@ -25,6 +26,8 @@ _VALUE_DECISIONS = {"change", "override_expected_sample"}
 # Starts of the converter errors that name an unusable manual-diary value. The
 # date errors name no diary column.
 _AWAKENING_DATE_ERROR = "Manual awakening date does not match"
+# Start of the errors for a typed awakening time, which reads no diary value.
+_TYPED_AWAKENING_ERROR = "Manual awakening time"
 _SAMPLING_DATE_ERROR = "Manual diary sampling date does not match"
 _DIARY_ERROR_PREFIXES = (
     "Manual diary has no matching participant/day row",
@@ -629,6 +632,11 @@ def _issue_id_for_refresh_error(
         if not exact_position.empty:
             candidates = exact_position
 
+    if str(error).startswith(_TYPED_AWAKENING_ERROR):
+        typed_issue = candidates.loc[candidates["code"].eq("missing_awakening_time")]
+        if not typed_issue.empty:
+            candidates = typed_issue
+
     if _diary_column_from_error(str(error)) == "awakening_time":
         awakening_issue = candidates.loc[
             candidates["code"].eq("missing_awakening_time")
@@ -702,12 +710,17 @@ def _error_context(message: str) -> dict[str, str]:
     """Extract quoted participant/day/sample context from converter errors."""
     context: dict[str, str] = {}
     for context_field in ("participant", "day", "sample_id"):
+        # The converter writes these values with repr(), including escapes.
         match = re.search(
-            rf"{context_field}=(?:'(?P<single>[^']*)'|\"(?P<double>[^\"]*)\")",
+            rf"""{context_field}=(?P<literal>'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")""",
             message,
         )
-        if match is not None:
-            context[context_field] = match.group("single") or match.group("double")
+        if match is None:
+            continue
+        try:
+            context[context_field] = ast.literal_eval(match.group("literal"))
+        except (SyntaxError, ValueError):
+            continue
     return context
 
 

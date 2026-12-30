@@ -8,6 +8,7 @@ from pandas.testing import assert_frame_equal
 import carwatch as cw
 from carwatch import _issue_editor
 from carwatch._conversion_report import ConversionReport
+from carwatch.exceptions import SchemaError
 
 
 def _editor_data(tmp_path):
@@ -360,6 +361,193 @@ def test_interactive_issue_editor_reports_missing_optional_dependency(monkeypatc
     monkeypatch.setattr(builtins, "__import__", _missing_grid)
     with pytest.raises(ImportError, match="carwatch\\[interactive\\]"):
         _issue_editor._widget_dependencies()
+
+
+@pytest.mark.parametrize(
+    ("code", "decision", "value"),
+    [
+        ("missing_scheduled_sample_event", "", ""),
+        ("missing_scheduled_sample_event", "accept", ""),
+        ("missing_scheduled_sample_event", "keep", ""),
+        ("missing_scheduled_sample_event", "drop_participant", ""),
+        ("missing_scheduled_sample_event", "drop_day", ""),
+        ("missing_scheduled_sample_event", "drop_sample", ""),
+        ("missing_scheduled_sample_event", "change", "use_default"),
+        ("missing_awakening_time", "change", "2025-06-03 06:30"),
+        ("multiple_collection_dates", "change", "use_latest_collection_date"),
+        ("possible_reregistration", "change", '{"registration": 2}'),
+        ("non_increasing_sampling_times", "change", "sort_samples_by_time"),
+        (
+            "expected_sample_not_in_active_metadata",
+            "override_expected_sample",
+            "tube-7",
+        ),
+    ],
+)
+def test_interactive_issue_editor_displays_stored_decision(code, decision, value):
+    issues = _issue_frame([code])
+    issues["user_decision"] = decision
+    issues["user_decision_value"] = value
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=lambda *args, **kwargs: None,
+    )
+    before = editor.decisions
+
+    _select_row(editor, 0)
+
+    dropdown, value_control = _controls(editor)
+    assert dropdown.value == decision
+    assert value_control.value == value
+    assert_frame_equal(editor.decisions, before)
+
+
+@pytest.mark.parametrize(
+    ("decision", "value"),
+    [("drop_sample", ""), ("override_expected_sample", "tube-7")],
+)
+def test_interactive_issue_editor_displays_decision_it_does_not_offer(decision, value):
+    report = ConversionReport(
+        input_event_count=0,
+        input_participant_count=0,
+        input_source_file_count=0,
+    )
+    report.add_issue(
+        participant="vp01",
+        code="missing_awakening_time",
+        day="D1",
+        message="Awakening is missing.",
+        proposed_action="use_manual_diary_awakening_time",
+        proposed_action_description="Use the awakening time from the manual diary.",
+    )
+    issues = report.issue_frame()
+    issues["user_decision"] = decision
+    issues["user_decision_value"] = value
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=lambda *args, **kwargs: None,
+    )
+    before = editor.decisions
+
+    _select_row(editor, 0)
+
+    dropdown, value_control = _controls(editor)
+    assert dropdown.value == decision
+    assert dropdown.label == f"{decision} (not offered for this issue)"
+    assert value_control.value == value
+    assert_frame_equal(editor.decisions, before)
+
+    dropdown.label = "Leave unresolved"
+
+    assert editor.decisions["user_decision"].iloc[0] == ""
+    assert editor.decisions["user_decision_value"].iloc[0] == ""
+
+
+def test_interactive_issue_editor_browsing_keeps_decisions(tmp_path):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+
+    for row in [*range(len(issues)), 0]:
+        _select_row(editor, row)
+        assert _controls(editor)[0].value == "accept"
+
+    assert_frame_equal(editor.decisions, issues)
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_interactive_issue_editor_clears_default_decision(tmp_path, refresh):
+    raw_logs, issues, diary = _editor_data(tmp_path)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+    row = list(issues.index.get_level_values("code")).index(
+        "missing_scheduled_sample_event"
+    )
+    issue = issues.iloc[row]
+    _select_row(editor, row)
+
+    _controls(editor)[0].label = "Leave unresolved"
+    if refresh:
+        editor._refresh_button.click()
+
+    decisions = editor.decisions
+    cleared = decisions.loc[decisions["issue_id"].eq(issue["issue_id"])].iloc[0]
+    assert cleared["user_decision"] == ""
+    if refresh:
+        assert editor.grid.data["issue_id"].tolist() == [issue["issue_id"]]
+        assert _controls(editor)[0].label == "Leave unresolved"
+    convert = cw.logs.convert_raw_logs_to_study_manager_summary
+    with pytest.raises(SchemaError):
+        convert(raw_logs, errors="raise", issue_decisions=decisions, manual_diary=diary)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        final = convert(
+            raw_logs, errors="warn", issue_decisions=decisions, manual_diary=diary
+        )
+    samples = cw.logs.extract_sample_events_from_summary(final)
+    assert samples["sampling_time"].isna().sum() == 1
+
+
+def test_interactive_issue_editor_controls_follow_browsed_issue():
+    issues = _issue_frame(["missing_scheduled_sample_event"] * 3)
+    issues["user_decision"] = ["change", "", "accept"]
+    issues["user_decision_value"] = ["use_default", "", ""]
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=lambda *args, **kwargs: None,
+    )
+    before = editor.decisions
+    expected = [("change", "use_default"), ("", ""), ("accept", "")]
+
+    for row in [0, 1, 2, 0, 2, 1, 0]:
+        _select_row(editor, row)
+
+        dropdown, value_control = _controls(editor)
+        assert (dropdown.value, value_control.value) == expected[row]
+        assert value_control.disabled == (expected[row][0] != "change")
+        assert_frame_equal(editor.decisions, before)
+
+
+def test_interactive_issue_editor_resets_controls_when_refresh_resolves_all():
+    issues = _issue_frame(["missing_scheduled_sample_event"])
+    issues["user_decision"] = "change"
+    issues["user_decision_value"] = "use_default"
+    resolved = issues.assign(resolution_status="resolved")
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=lambda *args, **kwargs: (pd.DataFrame(), {"issues": resolved}),
+    )
+    before = editor.decisions[["user_decision", "user_decision_value"]]
+    _select_row(editor, 0)
+
+    editor._refresh_button.click()
+
+    dropdown, value_control = _controls(editor)
+    assert editor.grid.data.empty
+    assert dropdown.options == (("Select an issue", ""),)
+    assert dropdown.value == ""
+    assert value_control.value == ""
+    assert value_control.disabled
+    assert_frame_equal(
+        editor.decisions[["user_decision", "user_decision_value"]], before
+    )
+
+
+def _select_row(editor, row):
+    """Select one grid row the way a keyboard selection does."""
+    editor.grid.selections = [{"r1": row, "c1": 0, "r2": row, "c2": 0}]
+
+
+def _controls(editor):
+    """Return the displayed decision and value controls."""
+    panel = editor.widget.children[1].children[1]
+    return panel.children[1], panel.children[2]
 
 
 def _issue_frame(codes):

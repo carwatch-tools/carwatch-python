@@ -229,7 +229,7 @@ class ConversionIssueEditor:
         self._details.value = _details_html(row)
         self._decision.options = _decision_options(row)
         decision = str(row["user_decision"])
-        self._decision.value = decision if decision in self._decision.options else ""
+        self._decision.value = decision
         self._replace_value_control(row, decision)
         self._updating_controls = False
 
@@ -648,6 +648,11 @@ def _decision_options(row: pd.Series) -> list[tuple[str, str]]:
         options.append(("Override expected sample", "override_expected_sample"))
     if code in _CHANGE_CODES:
         options.append(("Change handling", "change"))
+    stored = _text(row.get("user_decision", ""))
+    if stored not in {value for _, value in options}:
+        # A loaded report may hold a decision that does not fit this issue. Show
+        # it as it is, because it is submitted unless the user changes it.
+        options.append((f"{stored} (not offered for this issue)", stored))
     return options
 
 

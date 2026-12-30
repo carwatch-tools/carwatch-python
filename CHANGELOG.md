@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the editor now says so below the value field. A refresh then converts nothing,
   keeps all decisions, names the affected issues and selects the first one. The
   error raised by `editor.decisions` names them as well.
+- After a refresh with an invalid manual-diary value, the editor could also
+  reset valid diary decisions of the same participant and day (with reports
+  loaded from CSV, or with an invalid awakening time), so their diary times were
+  missing from the converted results. Now only the decisions with the invalid
+  value are reset. This affects 1.0.1 only, as 1.0.0 did not reset decisions
+  automatically. Check diary decisions that you prepared with the editor.
+  Participant and sample IDs with special characters such as backslashes are now
+  matched, and an invalid typed awakening time selects its own issue.
 
 ## [1.0.1] - 2026-08-24
 

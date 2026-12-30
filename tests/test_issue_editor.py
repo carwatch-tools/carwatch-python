@@ -71,7 +71,7 @@ def test_interactive_issue_editor_uses_issue_specific_controls(tmp_path):
     panel = editor.widget.children[1].children[1]
     assert "Proposed action" in panel.children[0].value
     assert type(panel.children[1]).__name__ == "Dropdown"
-    assert "Details" in panel.children[3].value
+    assert "Details" in panel.children[4].value
 
     editor._decision.value = "change"
     assert editor._value.value == "use_manual_diary_sampling_time"
@@ -696,3 +696,101 @@ def test_interactive_issue_editor_offers_same_decisions_after_csv_round_trip(tmp
         offered.append(options)
 
     assert offered[1] == offered[0]
+
+
+@pytest.mark.parametrize(
+    ("code", "decision_label", "decision", "value"),
+    [
+        ("missing_awakening_time", "Change handling", "change", "2025-06-03 06:30"),
+        (
+            "multiple_collection_dates",
+            "Change handling",
+            "change",
+            "use_latest_collection_date",
+        ),
+        ("possible_reregistration", "Change handling", "change", '{"registration": 2}'),
+        (
+            "expected_sample_not_in_active_metadata",
+            "Override expected sample",
+            "override_expected_sample",
+            "tube-7",
+        ),
+    ],
+)
+def test_interactive_issue_editor_requires_value_before_refresh(
+    code, decision_label, decision, value
+):
+    issues = _issue_frame(["duplicate_scheduled_sample_events", code])
+    incomplete_id = issues.loc[
+        issues.index.get_level_values("code") == code, "issue_id"
+    ].item()
+    other_id = issues.loc[issues["issue_id"].ne(incomplete_id), "issue_id"].item()
+    submitted = []
+
+    def _convert(*args, **kwargs):
+        submitted.append(kwargs["issue_decisions"])
+        return pd.DataFrame(), {"issues": issues}
+
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=_convert,
+    )
+    _select_issue_row(editor, other_id)
+    _controls(editor)[0].label = "Keep unchanged"
+    _select_issue_row(editor, incomplete_id)
+    assert _value_hint(editor) == ""
+    _controls(editor)[0].label = decision_label
+    assert "A value is required" in _value_hint(editor)
+    _select_issue_row(editor, other_id)
+    assert _value_hint(editor) == ""
+
+    editor._refresh_button.click()
+
+    assert submitted == []
+    assert "Refresh failed" in editor._status.value
+    assert f"code='{code}'" in editor._status.value.replace("&#x27;", "'")
+    assert editor._selected_issue_id == incomplete_id
+    assert _controls(editor)[0].value == decision
+    assert "A value is required" in _value_hint(editor)
+    assert not editor._refresh_button.disabled
+    stored = editor.grid.data.set_index("issue_id")["user_decision"]
+    assert stored[incomplete_id] == decision
+    assert stored[other_id] == "keep"
+    with pytest.raises(ValueError, match=f"non-empty.*day='D1'.*code='{code}'"):
+        _ = editor.decisions
+
+    _controls(editor)[1].value = value
+    assert _value_hint(editor) == ""
+    editor._refresh_button.click()
+
+    assert "Refresh failed" not in editor._status.value
+    assert len(submitted) == 1
+    stored = submitted[0].set_index("issue_id")
+    assert stored.at[incomplete_id, "user_decision"] == decision
+    assert stored.at[incomplete_id, "user_decision_value"] == value
+    assert stored.at[other_id, "user_decision"] == "keep"
+
+
+def test_interactive_issue_editor_names_every_issue_without_value():
+    issues = _issue_frame(["expected_sample_not_in_active_metadata"] * 2)
+    editor = _issue_editor.ConversionIssueEditor(
+        raw_logs=pd.DataFrame(),
+        issues=issues,
+        convert=lambda *args, **kwargs: None,
+    )
+    for issue_id in issues["issue_id"]:
+        _select_issue_row(editor, issue_id)
+        _controls(editor)[0].label = "Override expected sample"
+    _controls(editor)[1].value = "  "
+
+    editor._refresh_button.click()
+
+    for issue_id in issues["issue_id"]:
+        assert issue_id in editor._status.value
+    assert editor._selected_issue_id == issues["issue_id"].iloc[0]
+
+
+def _value_hint(editor):
+    """Return the note displayed below the value control."""
+    return editor.widget.children[1].children[1].children[3].value

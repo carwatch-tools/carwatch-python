@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The editor no longer offers **Drop day** or **Drop sample** for issues without
   a day or sample in reports loaded from CSV. Choosing one made the refresh
   fail.
+- When **Change handling** or **Override expected sample** still needs a value,
+  the editor now says so below the value field. A refresh then converts nothing,
+  keeps all decisions, names the affected issues and selects the first one. The
+  error raised by `editor.decisions` names them as well.
 
 ## [1.0.1] - 2026-08-24
 

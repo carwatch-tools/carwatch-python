@@ -21,6 +21,7 @@ _CHANGE_CODES = {
     "missing_awakening_time",
     "non_increasing_sampling_times",
 }
+_VALUE_DECISIONS = {"change", "override_expected_sample"}
 
 
 @dataclass
@@ -52,6 +53,7 @@ class ConversionIssueEditor:
     _details: Any = field(init=False, repr=False)
     _decision: Any = field(init=False, repr=False)
     _value: Any = field(init=False, repr=False)
+    _value_hint: Any = field(init=False, repr=False)
     _status: Any = field(init=False, repr=False)
     _refresh_button: Any = field(init=False, repr=False)
     _updating_controls: bool = field(default=False, init=False, repr=False)
@@ -75,10 +77,17 @@ class ConversionIssueEditor:
     @property
     def decisions(self) -> pd.DataFrame:
         """Return the cumulative, validated decisions for final conversion."""
+        incomplete = _rows_missing_value(self._history)
+        if not incomplete.empty:
+            raise ValueError(_missing_value_message(incomplete))
         return normalize_issue_decisions(self._history)
 
     def refresh(self, *_: Any) -> None:
         """Apply current decisions and replace the grid with remaining issues."""
+        incomplete = _rows_missing_value(self._history)
+        if not incomplete.empty:
+            self._show_missing_values(incomplete)
+            return
         self._refresh_button.disabled = True
         self._status.value = "<b>Refreshing remaining issues...</b>"
         try:
@@ -163,6 +172,18 @@ class ConversionIssueEditor:
             f"{html.escape(str(error))}{selection_note}</span>"
         )
 
+    def _show_missing_values(self, incomplete: pd.DataFrame) -> None:
+        """Select the first incomplete decision and name all of them."""
+        issue_id = str(incomplete.iloc[0]["issue_id"])
+        # A filtered grid may hide the row, so fill the detail panel first.
+        self._select_issue(issue_id)
+        self._jump_to_issue(issue_id)
+        self._status.value = (
+            "<span style='color:#b42318'><b>Refresh failed:</b> "
+            f"{html.escape(_missing_value_message(incomplete))} "
+            "The first of these issues has been selected.</span>"
+        )
+
     def _build_widget(self) -> None:
         widgets = self._widgets.widgets
         self._grid = _new_grid(self._visible_issues, self._widgets)
@@ -174,6 +195,7 @@ class ConversionIssueEditor:
         self._details = widgets.HTML()
         self._decision = widgets.Dropdown(description="Decision:")
         self._value = widgets.Text(description="Value:")
+        self._value_hint = widgets.HTML()
         self._decision.observe(self._update_decision, names="value")
         self._value.observe(self._update_value, names="value")
         self._status = widgets.HTML()
@@ -184,7 +206,13 @@ class ConversionIssueEditor:
         )
         self._refresh_button.on_click(self.refresh)
         panel = widgets.VBox(
-            [self._detail, self._decision, self._value, self._details],
+            [
+                self._detail,
+                self._decision,
+                self._value,
+                self._value_hint,
+                self._details,
+            ],
             layout=widgets.Layout(width="34%", min_width="330px"),
         )
         self._widget = widgets.VBox(
@@ -232,6 +260,7 @@ class ConversionIssueEditor:
         self._decision.value = decision
         self._replace_value_control(row, decision)
         self._updating_controls = False
+        self._update_value_hint()
 
     def _jump_to_issue(self, issue_id: str) -> None:
         """Select an issue in both the grid and its detail panel."""
@@ -249,8 +278,29 @@ class ConversionIssueEditor:
         control = _value_control(widgets, row, decision, value)
         control.observe(self._update_value, names="value")
         self._value = control
+        self._show_value_control()
+
+    def _show_value_control(self) -> None:
         panel = self._widget.children[1].children[1]
-        panel.children = (self._detail, self._decision, self._value, self._details)
+        panel.children = (
+            self._detail,
+            self._decision,
+            self._value,
+            self._value_hint,
+            self._details,
+        )
+
+    def _update_value_hint(self) -> None:
+        """Say next to the value control that the selected decision needs one."""
+        row = _issue_row(self._visible_issues, self._selected_issue_id)
+        missing = row["user_decision"] in _VALUE_DECISIONS and not (
+            _text(row["user_decision_value"]).strip()
+        )
+        self._value_hint.value = (
+            "<span style='color:#b42318'>A value is required for this decision.</span>"
+            if missing
+            else ""
+        )
 
     def _update_decision(self, change: Mapping[str, Any]) -> None:
         if self._updating_controls or self._selected_issue_id is None:
@@ -259,7 +309,7 @@ class ConversionIssueEditor:
         decision = str(change["new"])
         value = (
             ""
-            if decision not in {"change", "override_expected_sample"}
+            if decision not in _VALUE_DECISIONS
             else _text(row.get("user_decision_value", ""))
         )
         self._set_decision(self._selected_issue_id, decision, value)
@@ -267,7 +317,7 @@ class ConversionIssueEditor:
         self._updating_controls = True
         self._replace_value_control(row, decision)
         self._updating_controls = False
-        if decision in {"change", "override_expected_sample"}:
+        if decision in _VALUE_DECISIONS:
             self._set_decision(
                 self._selected_issue_id,
                 decision,
@@ -281,7 +331,7 @@ class ConversionIssueEditor:
         self._set_decision(self._selected_issue_id, decision, str(change["new"]))
 
     def _set_decision(self, issue_id: str, decision: str, value: str) -> None:
-        if decision not in {"change", "override_expected_sample"}:
+        if decision not in _VALUE_DECISIONS:
             value = ""
         for frame in (self._history, self._visible_issues):
             mask = frame["issue_id"].eq(issue_id)
@@ -294,6 +344,8 @@ class ConversionIssueEditor:
             row_index = int(grid_row[0])
             self._grid.set_cell_value_by_index("user_decision", row_index, decision)
             self._grid.set_cell_value_by_index("user_decision_value", row_index, value)
+        if issue_id == self._selected_issue_id:
+            self._update_value_hint()
 
     def _clear_detail(self) -> None:
         self._updating_controls = True
@@ -304,8 +356,8 @@ class ConversionIssueEditor:
         self._decision.options = [("Select an issue", "")]
         self._decision.value = ""
         self._value = self._widgets.widgets.Text(description="Value:", disabled=True)
-        panel = self._widget.children[1].children[1]
-        panel.children = (self._detail, self._decision, self._value, self._details)
+        self._value_hint.value = ""
+        self._show_value_control()
         self._updating_controls = False
 
     def _update_status(self) -> None:
@@ -350,6 +402,32 @@ def _grid_frame(issues: pd.DataFrame) -> pd.DataFrame:
     if issues.empty:
         return issues.reset_index()
     return issues.reset_index()
+
+
+def _rows_missing_value(issues: pd.DataFrame) -> pd.DataFrame:
+    """Return the rows whose decision needs a value that is still empty."""
+    rows = issues.reset_index()
+    empty = rows["user_decision_value"].fillna("").astype(str).str.strip().eq("")
+    return rows.loc[rows["user_decision"].isin(_VALUE_DECISIONS) & empty]
+
+
+def _missing_value_message(incomplete: pd.DataFrame) -> str:
+    """Name every issue whose decision lacks its value."""
+    issues = "; ".join(_issue_label(row) for _, row in incomplete.iterrows())
+    return (
+        "Parameterized decisions require a non-empty 'user_decision_value'; "
+        f"missing for {issues}."
+    )
+
+
+def _issue_label(row: pd.Series) -> str:
+    """Describe one issue by the context a user can find in the grid."""
+    parts = [
+        f"{column}={str(row[column])!r}"
+        for column in ["participant", "day", "sample_id", "code", "issue_id"]
+        if _text(row.get(column)).strip()
+    ]
+    return ", ".join(parts)
 
 
 def _unresolved_issues(issues: pd.DataFrame) -> pd.DataFrame:

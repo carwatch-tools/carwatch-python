@@ -22,6 +22,18 @@ _CHANGE_CODES = {
     "non_increasing_sampling_times",
 }
 _VALUE_DECISIONS = {"change", "override_expected_sample"}
+# Starts of the converter errors that name an unusable manual-diary value. The
+# date errors name no diary column.
+_AWAKENING_DATE_ERROR = "Manual awakening date does not match"
+_SAMPLING_DATE_ERROR = "Manual diary sampling date does not match"
+_DIARY_ERROR_PREFIXES = (
+    "Manual diary has no matching participant/day row",
+    "Manual diary does not define",
+    "Manual diary contains no",
+    "Manual diary time is ambiguous or nonexistent",
+    _AWAKENING_DATE_ERROR,
+    _SAMPLING_DATE_ERROR,
+)
 
 
 @dataclass
@@ -601,21 +613,11 @@ def _issue_id_for_refresh_error(
     error: Exception,
 ) -> str | None:
     """Return the actionable issue matching a contextual conversion error."""
-    context = _error_context(str(error))
-    participant = context.get("participant")
-    day = context.get("day")
-    if participant is None or day is None:
-        return None
-
-    candidates = (
-        issues.reset_index()
-        .loc[lambda frame: frame["participant"].eq(participant) & frame["day"].eq(day)]
-        .copy()
-    )
+    candidates = _issues_on_error_day(issues, str(error))
     if candidates.empty:
         return None
 
-    sample_id = context.get("sample_id")
+    sample_id = _error_context(str(error)).get("sample_id")
     if sample_id is not None:
         exact_sample = candidates.loc[candidates["sample_id"].eq(sample_id)]
         if not exact_sample.empty:
@@ -623,15 +625,16 @@ def _issue_id_for_refresh_error(
 
     position = _sampling_position_from_error(str(error))
     if position is not None:
-        exact_position = candidates.loc[candidates["sample_position"].eq(position)]
+        exact_position = candidates.loc[_at_sample_position(candidates, position)]
         if not exact_position.empty:
             candidates = exact_position
 
-    diary_column = _diary_column_from_error(str(error))
-    if diary_column == "awakening_time":
+    if _diary_column_from_error(str(error)) == "awakening_time":
         awakening_issue = candidates.loc[
-            candidates.apply(_refresh_error_priority, axis=1).eq(0)
-            & candidates["code"].eq("missing_awakening_time")
+            candidates["code"].eq("missing_awakening_time")
+            | candidates.apply(_effective_action, axis=1).eq(
+                "use_manual_diary_awakening_time"
+            )
         ]
         if not awakening_issue.empty:
             candidates = awakening_issue
@@ -645,29 +648,54 @@ def _deferrable_refresh_issue_id(
     issues: pd.DataFrame,
     error: Exception,
 ) -> str | None:
-    """Identify an invalid diary decision that can remain for manual review."""
-    diary_error_prefixes = (
-        "Manual diary has no matching participant/day row",
-        "Manual diary does not define",
-        "Manual diary contains no",
-        "Manual diary time is ambiguous or nonexistent",
-        "Manual awakening date does not match",
-        "Manual diary sampling date does not match",
-    )
-    if not isinstance(error, ValueError) or not str(error).startswith(
-        diary_error_prefixes
+    """Identify an invalid diary decision that can remain for manual review.
+
+    Only a decision that reads the rejected diary value is returned. Without
+    such a decision the error is reported instead of resetting another one.
+    """
+    message = str(error)
+    if not isinstance(error, ValueError) or not message.startswith(
+        _DIARY_ERROR_PREFIXES
     ):
         return None
-    issue_id = _issue_id_for_refresh_error(issues, error)
-    if issue_id is None:
+    candidates = _issues_on_error_day(issues, message)
+    column = _diary_column_from_error(message)
+    if candidates.empty or column is None:
         return None
-    row = _issue_row(issues, issue_id)
-    if _effective_action(row) not in {
-        "use_manual_diary_sampling_time",
-        "use_manual_diary_awakening_time",
-    }:
+
+    actions = candidates.apply(_effective_action, axis=1)
+    if column == "awakening_time":
+        # A typed awakening time raises the same date error as the diary, but
+        # its decision does not read the diary and is therefore not matched.
+        matches = candidates.loc[actions.eq("use_manual_diary_awakening_time")]
+    else:
+        matches = candidates.loc[actions.eq("use_manual_diary_sampling_time")]
+        position = _sampling_position_from_error(column)
+        if position is None:  # The date error names the sample instead.
+            sample_id = _error_context(message).get("sample_id")
+            matches = matches.loc[matches["sample_id"].eq(sample_id)]
+        else:
+            matches = matches.loc[_at_sample_position(matches, position)]
+    if matches.empty:
         return None
-    return issue_id
+    return str(matches["issue_id"].min())
+
+
+def _issues_on_error_day(issues: pd.DataFrame, message: str) -> pd.DataFrame:
+    """Return the issues of the participant and day named by an error."""
+    rows = issues.reset_index()
+    context = _error_context(message)
+    if "participant" not in context or "day" not in context:
+        return rows.iloc[:0]
+    return rows.loc[
+        rows["participant"].eq(context["participant"]) & rows["day"].eq(context["day"])
+    ].copy()
+
+
+def _at_sample_position(issues: pd.DataFrame, position: int) -> pd.Series:
+    """Mark the issues at one sample position."""
+    # Reports loaded from CSV hold the position as text.
+    return pd.to_numeric(issues["sample_position"], errors="coerce").eq(position)
 
 
 def _error_context(message: str) -> dict[str, str]:
@@ -690,8 +718,20 @@ def _sampling_position_from_error(message: str) -> int | None:
 
 
 def _diary_column_from_error(message: str) -> str | None:
-    """Extract the required diary column from a conversion error."""
-    match = re.search(r"(?:for|define) '(?P<column>[^']+)'", message)
+    """Extract the required diary column from a conversion error.
+
+    The sampling date error names no position, so ``"sampling_time"`` is
+    returned for it.
+    """
+    if message.startswith(_AWAKENING_DATE_ERROR):
+        return "awakening_time"
+    if message.startswith(_SAMPLING_DATE_ERROR):
+        return "sampling_time"
+    match = re.search(
+        r"(?:for |define |contains no |column=)"
+        r"'(?P<column>awakening_time|sampling_time_\d+)'",
+        message,
+    )
     return match.group("column") if match is not None else None
 
 

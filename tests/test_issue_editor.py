@@ -953,3 +953,272 @@ def test_interactive_issue_editor_clears_missing_value_status_once_complete():
     _controls(editor)[1].value = "tube-8"
 
     assert editor._status.value == "<b>2</b> unresolved issues"
+
+
+_DIARY_COLUMNS = [
+    "awakening_time",
+    "sampling_time_1",
+    "sampling_time_2",
+    "sampling_time_3",
+]
+_VALID_TIMES = dict(zip(_DIARY_COLUMNS, ["06:00", "06:05", "06:15", "06:25"]))
+
+
+@pytest.mark.parametrize("loaded", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize(
+    ("previous", "date"),
+    [("2025-03-29", "2025-03-30"), ("2025-10-25", "2025-10-26")],
+    ids=["nonexistent", "ambiguous"],
+)
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        ("awakening_time",),
+        ("sampling_time_1",),
+        ("sampling_time_3",),
+        ("sampling_time_1", "sampling_time_3"),
+        ("awakening_time", "sampling_time_2"),
+        tuple(_DIARY_COLUMNS),
+    ],
+    ids="+".join,
+)
+def test_interactive_issue_editor_resets_only_invalid_diary_times(
+    tmp_path, loaded, previous, date, invalid
+):
+    # On the second day the awakening issue does not have the lowest issue ID.
+    raw_logs = _diary_logs(tmp_path, [previous, date])
+    # 02:30 is skipped in spring and repeated in autumn.
+    times = {**_VALID_TIMES, **dict.fromkeys(invalid, "02:30")}
+    diary = _diary(tmp_path, [("D1", previous, _VALID_TIMES), ("D2", date, times)])
+    issues = _advisory_issues(raw_logs, manual_diary=diary)
+    editor = _diary_editor(tmp_path, raw_logs, issues, diary, loaded)
+
+    editor._refresh_button.click()
+
+    assert "Refresh failed" not in editor._status.value
+    rejected = {_diary_issue_id(issues, "D2", column) for column in invalid}
+    decisions = editor.decisions.set_index("issue_id")["user_decision"]
+    assert set(decisions.index[decisions.ne("accept")]) == rejected
+    assert set(decisions[list(rejected)]) == {""}
+    assert set(editor.grid.data["issue_id"]) == rejected
+    assert editor._selected_issue_id in rejected
+    selected_row = editor.grid.selections[0]["r1"]
+    assert editor.grid.data["issue_id"].iloc[selected_row] == editor._selected_issue_id
+    assert _final_times(raw_logs, editor, diary, "D2") == {
+        column: None if column in invalid else _local(date, time)
+        for column, time in times.items()
+    }
+    assert _final_times(raw_logs, editor, diary, "D1") == {
+        column: _local(previous, time) for column, time in _VALID_TIMES.items()
+    }
+
+
+@pytest.mark.parametrize("loaded", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize("awakening_recorded", [False, True])
+def test_interactive_issue_editor_resets_only_diary_decisions_of_misdated_row(
+    tmp_path, loaded, awakening_recorded
+):
+    dates = ["2025-05-15", "2025-05-16"]
+    raw_logs = _diary_logs(tmp_path, dates, awakening_recorded=awakening_recorded)
+    diary = _diary(
+        tmp_path,
+        [("D1", "2025-05-20", _VALID_TIMES), ("D2", dates[1], _VALID_TIMES)],
+    )
+    issues = _advisory_issues(raw_logs, manual_diary=diary)
+    editor = _diary_editor(tmp_path, raw_logs, issues, diary, loaded)
+    default_id = _diary_issue_id(issues, "D1", "sampling_time_3")
+    _select_issue_row(editor, default_id)
+    _controls(editor)[0].label = "Change handling"
+    _controls(editor)[1].value = "use_default"
+
+    editor._refresh_button.click()
+
+    assert "Refresh failed" not in editor._status.value
+    columns = _DIARY_COLUMNS[1:] if awakening_recorded else _DIARY_COLUMNS
+    rejected = {
+        _diary_issue_id(issues, "D1", column)
+        for column in columns
+        if column != "sampling_time_3"
+    }
+    decisions = editor.decisions.set_index("issue_id")["user_decision"]
+    assert decisions[default_id] == "change"
+    assert set(decisions.index[decisions.eq("")]) == rejected
+    assert editor._selected_issue_id in rejected
+    final = _final_times(raw_logs, editor, diary, "D2")
+    assert {column: final[column] for column in columns} == {
+        column: _local(dates[1], _VALID_TIMES[column]) for column in columns
+    }
+
+
+@pytest.mark.parametrize("loaded", [False, True], ids=["memory", "csv"])
+def test_interactive_issue_editor_keeps_diary_decisions_for_misdated_typed_time(
+    tmp_path, loaded
+):
+    date = "2025-05-15"
+    raw_logs = _diary_logs(tmp_path, [date])
+    diary = _diary(tmp_path, [("D1", date, _VALID_TIMES)])
+    issues = _advisory_issues(raw_logs, manual_diary=diary)
+    editor = _diary_editor(tmp_path, raw_logs, issues, diary, loaded)
+    awakening_id = _diary_issue_id(issues, "D1", "awakening_time")
+    _select_issue_row(editor, awakening_id)
+    _controls(editor)[0].label = "Change handling"
+    _controls(editor)[1].value = "2025-05-16 06:00"
+    before = editor.decisions
+
+    editor._refresh_button.click()
+
+    assert "Refresh failed" in editor._status.value
+    assert "Manual awakening date does not match" in editor._status.value
+    assert editor._selected_issue_id == awakening_id
+    assert_frame_equal(editor.decisions, before)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "start", "column"),
+    [
+        ({"key": ("02", "D1")}, "has no matching", "sampling_time_1"),
+        ({"column": "sampling_time_9"}, "does not define", "sampling_time_9"),
+        ({"value": pd.NaT}, "contains no", "sampling_time_1"),
+        ({"value": "2025-03-30 02:30"}, "time is ambiguous", "sampling_time_1"),
+        (
+            {"column": "awakening_time", "value": "2025-10-26 02:30"},
+            "time is ambiguous",
+            "awakening_time",
+        ),
+    ],
+)
+def test_diary_value_errors_are_recognized(kwargs, start, column):
+    requested = kwargs.get("column", "sampling_time_1")
+    stored = "sampling_time_1" if requested == "sampling_time_9" else requested
+    diary = pd.DataFrame(
+        {stored: [pd.Timestamp(kwargs.get("value", "2025-05-15 06:00"))]},
+        index=pd.MultiIndex.from_tuples([("01", "D1")]),
+    )
+    participant, day = kwargs.get("key", ("01", "D1"))
+
+    with pytest.raises(ValueError, match=start) as error:
+        cw.logs._diary_patch_timestamp(
+            diary,
+            participant=participant,
+            day=day,
+            column=requested,
+            timezone="Europe/Berlin",
+        )
+
+    message = str(error.value)
+    assert message.startswith(_issue_editor._DIARY_ERROR_PREFIXES)
+    assert _issue_editor._diary_column_from_error(message) == column
+
+
+@pytest.mark.parametrize(
+    ("awakening_recorded", "column"),
+    [(False, "awakening_time"), (True, "sampling_time")],
+)
+def test_diary_date_errors_are_recognized(tmp_path, awakening_recorded, column):
+    raw_logs = _diary_logs(
+        tmp_path, ["2025-05-15"], awakening_recorded=awakening_recorded
+    )
+    diary = _diary(tmp_path, [("D1", "2025-05-20", _VALID_TIMES)])
+    issues = _advisory_issues(raw_logs, manual_diary=diary)
+
+    with pytest.raises(ValueError, match="date does not match") as error:
+        cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="raise",
+            issue_decisions=issues,
+            manual_diary=diary,
+            check_compliance=False,
+        )
+
+    message = str(error.value)
+    assert message.startswith(_issue_editor._DIARY_ERROR_PREFIXES)
+    assert _issue_editor._diary_column_from_error(message) == column
+
+
+def _diary_logs(tmp_path, dates, *, awakening_recorded=False):
+    """Load days on which only the last of four samples was scanned."""
+    lines = [
+        _log_line(
+            _epoch_ms(f"{dates[0]} 05:50"),
+            "study_metadata",
+            _study_metadata(
+                ["a", "b", "c", "d"], study_days=len(dates), study_name="test-study"
+            ),
+        )
+    ]
+    for index, date in enumerate(dates):
+        if awakening_recorded:
+            lines.append(
+                _log_line(
+                    _epoch_ms(f"{date} 05:55"), "spontaneous_awakening", {"id": index}
+                )
+            )
+        lines.append(
+            _log_line(
+                _epoch_ms(f"{date} 06:40"),
+                "barcode_scanned",
+                {
+                    "sample_expected": "d",
+                    "sample_scanned": "d",
+                    "day_expected": index + 1,
+                },
+            )
+        )
+    path = tmp_path / f"carwatch_demo_01_{dates[0].replace('-', '')}.csv"
+    path.write_text("".join(lines))
+    return cw.io.load_raw_logs(path)
+
+
+def _diary(tmp_path, rows):
+    lines = [",".join(["participant", "day", "date", *_DIARY_COLUMNS])]
+    for day, date, times in rows:
+        values = [times[column] for column in _DIARY_COLUMNS]
+        lines.append(",".join(["01", day, date, *values]))
+    path = tmp_path / "diary.csv"
+    path.write_text("\n".join(lines) + "\n")
+    return cw.io.load_manual_diary(path)
+
+
+def _diary_editor(tmp_path, raw_logs, issues, diary, loaded):
+    if loaded:
+        path = tmp_path / "issues.csv"
+        issues.to_csv(path)
+        issues = cw.logs.load_conversion_issue_report(path)
+    return cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary, check_compliance=False
+    )
+
+
+def _diary_issue_id(issues, day, column):
+    """Return the issue that the diary column fills on one day."""
+    frame = issues.reset_index()
+    matches = frame["day"].eq(day)
+    if column == "awakening_time":
+        matches &= frame["code"].eq("missing_awakening_time")
+    else:
+        sample_id = "abc"[int(column[-1]) - 1]
+        matches &= frame["sample_id"].eq(sample_id).fillna(False)
+    return frame.loc[matches, "issue_id"].item()
+
+
+def _final_times(raw_logs, editor, diary, day):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        final = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs,
+            errors="warn",
+            issue_decisions=editor.decisions,
+            manual_diary=diary,
+            check_compliance=False,
+        )
+    values = {"awakening_time": final.at["01", (day, "day", "awakening_time")]}
+    for position, sample_id in enumerate("abc", start=1):
+        column = (day, sample_id, "sampling_time")
+        values[f"sampling_time_{position}"] = (
+            final.at["01", column] if column in final else pd.NaT
+        )
+    return {key: None if pd.isna(value) else value for key, value in values.items()}
+
+
+def _local(date, time):
+    return pd.Timestamp(f"{date} {time}", tz="Europe/Berlin")

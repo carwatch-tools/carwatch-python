@@ -6,9 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.1] - 2026-08-24
 
-No numerical or scientific computations changed. The interactive
-conversion-issue editor can now return different `decisions` than in 1.0.0 (see
-below), which affects the final conversion that uses them.
+No numerical or scientific computations changed. After a refresh, the
+interactive conversion-issue editor can return an empty decision where 1.0.0
+returned `accept`. The final conversion with `errors="raise"` then stops at that
+issue instead of applying the proposed action.
 
 ### Changed
 
@@ -18,12 +19,17 @@ below), which affects the final conversion that uses them.
   for manual correction instead of failing the whole refresh.
 - The editor shows a progress message and disables the refresh button while a
   refresh is running.
+- Reworked the README and shortened the package description.
 
 ### Fixed
 
-- Issues set to **Leave unresolved** in the editor stay unresolved after a
-  refresh. Previously, the default decision was restored, so the final
-  conversion could apply a proposed action that the user had cleared.
+- Decisions cleared to **Leave unresolved** (empty `user_decision`) are kept for
+  issues that are still unresolved after a refresh. Previously, the refresh
+  restored the default `accept`, so the final conversion could apply a proposed
+  action that the user had cleared. Known limitation: the decision control shows
+  **Leave unresolved** also for issues whose stored decision is still the default
+  `accept`. Check `user_decision` in the grid; to clear it, select another option
+  first and then **Leave unresolved**.
 - Selecting grid rows with the arrow keys updates the issue details and
   decision controls.
 - Errors raised while the editor updates its table after a refresh are shown in

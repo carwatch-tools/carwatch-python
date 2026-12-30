@@ -3,7 +3,7 @@ message: "If you use CARWatch in scientific work, please cite the software and t
 type: software
 title: "CARWatch"
 version: 1.0.1
-date-released: 2026-08-01
+date-released: 2026-08-24
 authors:
   - family-names: Richer
     given-names: Robert

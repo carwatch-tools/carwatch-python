@@ -338,6 +338,7 @@ def _assign_registration_state(
                                 ),
                             )
                             if decision == "change":
+                                report.mark_handled(decision.issue_id)
                                 active_registration_override = (
                                     _parse_registration_override(
                                         decision.value,

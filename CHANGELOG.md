@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Every entered decision (`change`, `override_expected_sample`, or a drop) that
+  is not applied now raises with `errors="raise"` and warns with
+  `errors="warn"`. Before, some were ignored without notice: for example a
+  sampling time, a collection-date mapping, or a sample override whose issue a
+  changed re-registration removed, a decision set on an issue it has no effect
+  on, or an override of a scan that stays excluded. An accepted diary sampling
+  time is reported if its issue is gone, the diary has a usable value, the
+  sample has no time, and no issue asks for one.
+  Results do not change, but **some strict conversions that ran before now
+  stop**, because they left out an entered decision. This affects 1.0.0 and
+  1.0.1. Recheck results made with such decisions: convert again with
+  `errors="warn"` and read the warnings. The conversion guide lists the cases
+  that stay quiet.
+
 - A submitted `drop_participant`, `drop_day`, or `drop_sample` could be silently
   ignored when another submitted decision changed the issue that carried it, for
   example by accepting an expected-sample override next to a duplicate scan. The

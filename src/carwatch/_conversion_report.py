@@ -96,9 +96,12 @@ class IssueDecision(str):
 
     value: str
 
-    def __new__(cls, action: str = "", value: str = ""):
+    issue_id: str
+
+    def __new__(cls, action: str = "", value: str = "", issue_id: str = ""):
         instance = super().__new__(cls, action)
         instance.value = value
+        instance.issue_id = issue_id
         return instance
 
 
@@ -162,6 +165,15 @@ class ConversionReport:
     assigned_samples: set[tuple[str, str, str]] = field(default_factory=set)
     _issue_occurrences: Counter[str] = field(default_factory=Counter)
     _encountered_decisions: set[str] = field(default_factory=set)
+    # Submitted decisions that were applied or reported as not applied.
+    _handled_decisions: set[str] = field(default_factory=set)
+    # The scans that conversion kept, with the index of their raw event.
+    kept_scans: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # Per submitted override: the event of its scan and the sample that the scan
+    # had before unresolved scans were left out.
+    override_scans: dict[str, tuple[object, str]] = field(default_factory=dict)
+    # Per scan event, including those left out: the sample that it has now.
+    scan_samples: dict[object, str] = field(default_factory=dict)
 
     @classmethod
     def from_raw_logs(
@@ -311,6 +323,44 @@ class ConversionReport:
             and self.decision_contexts[issue_id].get("code") == "missing_awakening_time"
             and issue_id not in self._encountered_decisions
         ]
+
+    def mark_handled(self, *issue_ids: str) -> None:
+        """Record decisions that were applied or reported as not applied.
+
+        Every code that applies a decision has to call this. An entered decision
+        that is not marked is reported by :meth:`unhandled_decisions`.
+        """
+        self._handled_decisions.update(str(issue_id) for issue_id in issue_ids)
+
+    def unhandled_decisions(
+        self,
+    ) -> list[tuple[str, IssueDecision, dict[str, Any]]]:
+        """Return the submitted decisions that nothing has handled.
+
+        ``keep`` asks for nothing and is not returned.
+        """
+        return [
+            (issue_id, decision, self.decision_contexts[issue_id])
+            for issue_id, decision in sorted(self.decisions.items())
+            if decision != "keep" and issue_id not in self._handled_decisions
+        ]
+
+    def was_reproduced(self, issue_id: str) -> bool:
+        """Whether the issue of a submitted decision is part of this pass."""
+        return issue_id in self._encountered_decisions
+
+    def is_replaced(self, context: Mapping[str, Any], decision: IssueDecision) -> bool:
+        """Whether a decision on a current issue replaces a lost one."""
+        return any(
+            issue["resolution_status"] == "resolved"
+            for issue in _replacements(self.issues, context, decision)
+        )
+
+    def mark_unresolved(self, issue_id: str) -> None:
+        """Show the issue of a decision that was not applied as open."""
+        for issue in self.issues:
+            if issue["issue_id"] == issue_id:
+                issue["resolution_status"] = "unresolved"
 
     def awakening_issues(self, participant: str, day: str) -> list[dict[str, Any]]:
         """Return the reported missing-awakening issues of one participant day."""
@@ -607,6 +657,7 @@ def _decision_state(
         str(row["issue_id"]): IssueDecision(
             str(row["user_decision"]),
             str(row["user_decision_value"]),
+            str(row["issue_id"]),
         )
         for _, row in selected.iterrows()
     }
@@ -620,6 +671,7 @@ def _decision_state(
                 "registration_day",
                 "day",
                 "sample_id",
+                "details",
             ]
         }
         for _, row in rows.loc[rows["user_decision"].ne("")].iterrows()
@@ -697,6 +749,80 @@ def _collection_date_change_directives(
                 )
             directives[key] = target_day
     return directives
+
+
+def _replaces(
+    current: Mapping[str, Any],
+    stale: Mapping[str, Any],
+    decision: IssueDecision,
+) -> bool:
+    """Whether a decision on ``current`` is one of the same kind and target.
+
+    ``current`` is an issue of this pass, ``stale`` the submitted row of an issue
+    that may no longer exist, and ``decision`` the decision entered on it.
+    """
+    code = _text(stale.get("code"))
+    if _text(current.get("code")) != code or _text(current.get("participant")) != _text(
+        stale.get("participant")
+    ):
+        return False
+    same_day = _text(current.get("day")) == _text(stale.get("day"))
+    new, old = _details(current), _details(stale)
+    if code == "expected_sample_not_in_active_metadata":
+        # One issue per scan.
+        # A scan without an expected sample records a null one.
+        keys = ["timestamp", "source_file", "scheduled_sample"]
+        return (
+            all(key in old and key in new for key in keys)
+            and old["timestamp"] is not None
+            and old["source_file"] is not None
+            and all(new[key] == old[key] for key in keys)
+        )
+    if code == "possible_reregistration":
+        return (
+            old.get("timestamp") is not None
+            and new.get("timestamp") == old["timestamp"]
+        )
+    if code == "multiple_collection_dates":
+        if decision == "change" and decision.value not in _COLLECTION_DATE_MODES:
+            dates = set(_json_object(decision.value))
+            return bool(dates) and dates <= {
+                entry["date"] for entry in new.get("dates", [])
+            }
+        return same_day
+    return same_day and _text(current.get("sample_id")) == _text(stale.get("sample_id"))
+
+
+def _replacements(
+    issues: Sequence[Mapping[str, Any]],
+    stale: Mapping[str, Any],
+    decision: IssueDecision,
+) -> list[Mapping[str, Any]]:
+    """Return the current issues whose decision can replace a lost one.
+
+    Two scans that an old row cannot tell apart are not replaced by either.
+    """
+    matches = [issue for issue in issues if _replaces(issue, stale, decision)]
+    if stale.get("code") == "expected_sample_not_in_active_metadata":
+        return matches if len(matches) == 1 else []
+    return matches
+
+
+def _text(value: Any) -> str:
+    return "" if value is None or pd.isna(value) else str(value)
+
+
+def _json_object(value: Any) -> dict:
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _details(row: Mapping[str, Any]) -> dict:
+    """Return the structured details of a report row, if it still has them."""
+    return _json_object(row.get("details"))
 
 
 def _sort_issue_frame(frame: pd.DataFrame) -> pd.DataFrame:

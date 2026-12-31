@@ -69,6 +69,43 @@ Decision fields
     Accepting a proposed ``drop_day`` is different from deciding ``drop_day``:
     if another correction removes the anomaly, the day is kept.
 
+Decisions that were not applied
+-------------------------------
+
+No decision that you entered is left out without a message. If a ``change``,
+``override_expected_sample``, or drop decision is not applied,
+``errors="raise"`` stops conversion and ``errors="warn"`` warns and returns the
+data without it. This happens, for example, if another correction such as a
+changed re-registration removes the issue that carries a sampling time, a
+collection-date mapping, or a sample override, if a decision has no effect on
+the issue it is set on, or if its effect is discarded, for example an override
+of a scan that stays excluded because its re-registration is kept. Some strict
+conversions that ran with version 1.0.1 therefore stop now: they left out an
+entered decision. Set the decision on an issue of the report created with your
+current decisions, or clear it. The converter does not guess a new target.
+
+It stays quiet if nothing that you entered is lost:
+
+* the decision is ``keep`` or empty,
+* an applied drop covers its participant, day, or sample. For a sample
+  override, a date mapping, or a sorting, what counts is where its scans are
+  now, which need not be the day or sample of the old row. A date mapping needs
+  dropped days. A sorting needs a day or sample drop for each of its scans,
+* you sort the samples of a day by time and the sorting moves a scan that your
+  override assigned: the sorting replaces that assignment. The override has to
+  be in effect before the sorting, and the scan stays in the results on that
+  day,
+* its issue is gone and you decided the current issue of the same kind and
+  target instead, or
+* the results already hold what it asks for, for example a sample already has
+  exactly the diary time, or the mapped dates are already on their days.
+
+``accept`` is prefilled, so an accepted proposal ends with its anomaly. The one
+exception is times from the manual diary: an accepted diary sampling time is
+reported if its issue is gone, the diary has a usable value (a local time that
+exists, on the collection date), the sample has no time, and no issue asks for
+one. Awakening times are described below.
+
 Awakening times and changed issues
 ----------------------------------
 
@@ -118,15 +155,15 @@ For notebook review, use the optional editor. **Refresh remaining issues**
 applies current decisions in warning mode, hides resolved or superseded rows,
 and exposes any remaining downstream issue. A diary-backed ``accept`` that
 cannot be applied is reset to **Leave unresolved** and remains visible for
-manual correction; other successfully applied decisions are still hidden. A
-drop, awakening time, or sampling-time patch that was not applied stays in the
-grid as unresolved, and the status names the reason. So does a diary decision
-that you entered with ``change`` if the diary has no usable value for it. Choose
-**Leave unresolved** to clear such a row, or change the decision, and refresh
-again. After a rejected awakening time, the current awakening issue of that day
-is shown as **Leave unresolved** instead of with a prefilled ``accept``, so that
-only a decision you make there replaces your time. The final conversion is
-always a separate strict call using ``editor.decisions``.
+manual correction; other successfully applied decisions are still hidden. An
+entered decision that was not applied stays in the grid as unresolved, and the
+status names the reason. So does a diary decision that you entered with
+``change`` if the diary has no usable value for it. Choose **Leave unresolved**
+to clear such a row, or change the decision, and refresh again. After a
+rejected entered decision, the current issue of the same kind and target is
+shown as **Leave unresolved** instead of with a prefilled ``accept``, so that
+only a decision you make there replaces yours. The final conversion is always a
+separate strict call using ``editor.decisions``.
 
 .. figure:: ../images/conversion_issue_editor.png
     :alt: Interactive conversion-issue editor with an issue grid and decision panel

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, Literal, overload
@@ -14,6 +14,10 @@ import pandas as pd
 from pytz.exceptions import AmbiguousTimeError, NonExistentTimeError
 
 from carwatch._conversion_report import (
+    _COLLECTION_DATE_MODES,
+    _DROP_DECISIONS,
+    _details,
+    _json_object,
     _RejectedDecisionWarning,
     ConversionReport,
     handle_conversion_issue,
@@ -318,9 +322,10 @@ def convert_raw_logs_to_study_manager_summary(
     issue_decisions
         Edited issue dataframe produced by an earlier conversion or loaded with
         :func:`load_conversion_issue_report`. Non-empty decisions are validated
-        and applied while reconverting the original raw logs. Decisions whose
-        downstream issues disappear after an accepted upstream correction are
-        treated as superseded; unrelated stale issue IDs are rejected.
+        and applied while reconverting the original raw logs. A decision whose
+        issue disappears after an accepted upstream correction does not count as
+        unrelated: it stays quiet if nothing entered is lost and is reported
+        otherwise (see Notes). Unrelated stale issue IDs are rejected.
     sampling_schedule
         Final sampling-time fallback for ``change`` decisions with
         ``user_decision_value="use_default"`` when registration metadata does
@@ -366,8 +371,8 @@ def convert_raw_logs_to_study_manager_summary(
     ------
     carwatch.exceptions.SchemaError
         If input schemas are invalid or an unresolved anomaly is encountered
-        with ``errors="raise"``, including a submitted drop or awakening time
-        that cannot be applied.
+        with ``errors="raise"``, including an entered decision that is not
+        applied.
     ValueError
         If issue decisions, parameter values, diary timestamps, or fallback
         schedules are invalid.
@@ -385,11 +390,12 @@ def convert_raw_logs_to_study_manager_summary(
       registration day, canonical day, sample position, and sample ID.
       ``details`` contains machine-readable JSON, and ``issue_id`` is the stable
       key used during reconversion. ``resolution_status`` is ``unresolved``
-      when no submitted decision was applied, ``resolved`` when the matching
-      issue ID had an explicit submitted decision or an awakening time
-      submitted for an earlier ID of the issue was applied, and
-      ``superseded`` when a broader submitted decision such as dropping its day
-      or participant already covers the issue. A prefilled
+      when the issue has no submitted decision or its decision was entered but
+      not applied, ``resolved`` when the matching issue ID had an explicit
+      submitted decision that was not rejected or an awakening time submitted
+      for an earlier ID of the issue was applied, and ``superseded`` when a
+      broader submitted decision such as dropping its day or participant already
+      covers the issue. A prefilled
       ``user_decision="accept"`` remains advisory while the status is
       ``unresolved``.
 
@@ -495,6 +501,25 @@ def convert_raw_logs_to_study_manager_summary(
     ``use_manual_diary_awakening_time`` proposal is not applied to a changed
     issue; if the diary has an awakening time for the day, the day has none, and
     no issue of the report asks for one, this raises or warns as well.
+
+    The same holds for every other entered decision (``change``,
+    ``override_expected_sample``, or a drop): if it is not applied,
+    ``errors="raise"`` raises and ``errors="warn"`` warns. This includes a
+    decision whose effect is discarded, such as an override of a scan that
+    stays excluded. Nothing is applied by guessing a new target.
+
+    A decision that is not applied stays quiet if an applied drop covers it, if
+    a decision on the current issue of the same kind and target replaces it, or
+    if the results already hold what it asks for. Drops follow the scans of an
+    override, date mapping, or sorting to where they are now. A date mapping
+    needs dropped days, a sorting a day or sample drop for each of its scans.
+    ``sort_samples_by_time`` replaces the assignment of the scans it sorts: an
+    override that was in effect before is not reported when the sorting moves
+    its scan to another sample of the day. ``keep`` and empty cells ask for
+    nothing, and an ``accept`` ends with its anomaly, except for the diary
+    proposals: a sampling time is reported like the awakening time above if the
+    diary has a usable value, the sample has no time, and no issue asks for
+    one.
 
     Diary actions require the exact participant/day/position cell and fail
     explicitly if it is absent. Raw timestamps, barcodes, source files, and
@@ -902,6 +927,10 @@ def _registration_scans(
     rows = []
     proposed_override_targets: set[tuple[str, str, str]] = set()
     occupied_expected_samples = _occupied_expected_samples(events)
+    # Decisions whose effect can still be discarded below: overrides by the
+    # event of their scan, and date choices by their participant day.
+    overrides: dict[object, str] = {}
+    date_choices: list[tuple[str, tuple[str, str]]] = []
     for _, row in events.loc[events["action"].eq("barcode_scanned")].iterrows():
         config = row["_config"]
         day = row["_day"]
@@ -975,6 +1004,7 @@ def _registration_scans(
                     (str(row["participant"]), str(day), override_target)
                 )
             elif decision == "override_expected_sample":
+                overrides[row.name] = decision.issue_id
                 scheduled_sample = decision.value
                 if not scheduled_sample:
                     raise ValueError(
@@ -1003,6 +1033,7 @@ def _registration_scans(
         )
         rows.append(
             {
+                "_event": row.name,
                 "participant": str(row["participant"]),
                 "registration": int(row["_registration"]),
                 "study_name": config.study_name,
@@ -1049,6 +1080,7 @@ def _registration_scans(
             report=report,
             unresolved_day_dates=unresolved_day_dates,
             selected_day_dates=selected_day_dates,
+            date_choices=date_choices,
         )
     if mapping_applied:
         for detail in _ambiguous_collection_date_details(scans):
@@ -1064,6 +1096,7 @@ def _registration_scans(
                 report=report,
                 unresolved_day_dates=unresolved_day_dates,
                 selected_day_dates=selected_day_dates,
+                date_choices=date_choices,
             )
     raw_recorded_keys = set(
         scans[["participant", "day", "scheduled_sample"]].itertuples(
@@ -1137,6 +1170,8 @@ def _registration_scans(
             )
             if decision == "accept" and reassignment is not None:
                 target_index = reassignment["target_index"]
+                # The scan leaves the sample that an override gave it.
+                overrides.pop(scans.at[target_index, "_event"], None)
                 scans.at[target_index, "scheduled_sample"] = reassignment[
                     "target_sample"
                 ]
@@ -1149,7 +1184,10 @@ def _registration_scans(
                 drop_indices.extend(
                     group.index[1:] if decision == "accept" else group.index
                 )
+        _record_override_scans(report, overrides, scans)
         scans = scans.drop(index=drop_indices)
+    else:
+        _record_override_scans(report, overrides, scans)
     scans = scans.loc[~scans["_registration_unresolved"]].copy()
     scans = _resolve_non_increasing_sampling_times(
         scans,
@@ -1157,11 +1195,37 @@ def _registration_scans(
         errors=errors,
         report=report,
     )
+    if report is not None:
+        report.kept_scans = scans
+        report.scan_samples.update(zip(scans["_event"], scans["scheduled_sample"]))
+        report.mark_handled(
+            *(overrides[event] for event in scans["_event"] if event in overrides),
+            *(
+                issue_id
+                for issue_id, key in date_choices
+                if key not in unresolved_day_dates
+            ),
+        )
     scans.attrs["raw_recorded_keys"] = raw_recorded_keys
     scans.attrs["covered_missing_keys"] = covered_missing_keys
     scans.attrs["unresolved_day_dates"] = unresolved_day_dates
     scans.attrs["selected_day_dates"] = selected_day_dates
     return scans
+
+
+def _record_override_scans(
+    report: ConversionReport | None,
+    overrides: Mapping[object, str],
+    scans: pd.DataFrame,
+) -> None:
+    """Remember the samples of the scans and of the submitted overrides."""
+    if report is None:
+        return
+    samples = dict(zip(scans["_event"], scans["scheduled_sample"]))
+    report.scan_samples = samples
+    report.override_scans = {
+        issue_id: (event, samples[event]) for event, issue_id in overrides.items()
+    }
 
 
 def _resolve_non_increasing_sampling_times(
@@ -1271,6 +1335,7 @@ def _resolve_non_increasing_sampling_times(
                 f"expected_sample_positions={expected_positions!r}, "
                 f"recorded_sample_positions={recorded_positions!r}."
             )
+        report.mark_handled(decision.issue_id)
         _sort_scan_events_by_time(result, ordered)
         moved = result.loc[ordered.index, "sampling_time"].ne(ordered["sampling_time"])
         report.assigned_samples |= {
@@ -1292,6 +1357,7 @@ def _resolve_non_increasing_sampling_times(
 
 def _sort_scan_events_by_time(scans: pd.DataFrame, ordered: pd.DataFrame) -> None:
     event_columns = [
+        "_event",
         "sampling_time",
         "barcode",
         "recorded_sample",
@@ -1469,6 +1535,7 @@ def _resolve_collection_date_issue(
     report: ConversionReport | None,
     unresolved_day_dates: set[tuple[str, str]],
     selected_day_dates: dict[tuple[str, str], str],
+    date_choices: list[tuple[str, tuple[str, str]]],
 ) -> bool:
     participant = str(detail["participant"])
     day = str(detail["day"])
@@ -1517,6 +1584,8 @@ def _resolve_collection_date_issue(
         selected_day_dates[key] = min(dates)
         return False
     if decision == "change":
+        if decision.value in _COLLECTION_DATE_MODES:
+            date_choices.append((decision.issue_id, key))
         if decision.value == "use_earliest_collection_date":
             selected_day_dates[key] = min(dates)
             return False
@@ -1539,6 +1608,7 @@ def _resolve_collection_date_issue(
             protocol=protocol,
         )
         unresolved_day_dates.discard(key)
+        report.mark_handled(decision.issue_id)
         return True
     scans.loc[detail_mask, "_day_date_unresolved"] = True
     unresolved_day_dates.add(key)
@@ -2330,6 +2400,7 @@ def _apply_issue_decisions(
         selected["user_decision"].eq("drop_participant")
     ].iterrows():
         if row["participant"] != "__cohort__":
+            report.mark_handled(row["issue_id"])
             dropped_participants.add(str(row["participant"]))
             continue
         _reject_drop(
@@ -2345,6 +2416,7 @@ def _apply_issue_decisions(
             continue
         participant = str(context["participant"])
         if participant in set(schedule["participant"]):
+            report.mark_handled(context["issue_id"])
             dropped_participants.add(participant)
         else:
             _reject_drop(
@@ -2374,6 +2446,7 @@ def _apply_issue_decisions(
                 raise ValueError(
                     "'drop_day' requires a participant-specific issue with a day."
                 )
+            report.mark_handled(row["issue_id"])
             dropped_days.add((participant, str(row["day"])))
         elif decision == "drop_sample":
             if (
@@ -2384,6 +2457,7 @@ def _apply_issue_decisions(
                 raise ValueError(
                     "'drop_sample' requires participant, day, and sample_id context."
                 )
+            report.mark_handled(row["issue_id"])
             dropped_samples.add((participant, str(row["day"]), str(row["sample_id"])))
         elif (
             decision == "accept"
@@ -2454,6 +2528,7 @@ def _apply_issue_decisions(
                 target, result=result, schedule=schedule, report=report
             )
             if reason is None:
+                report.mark_handled(context["issue_id"])
                 dropped.add(target)
             else:
                 _reject_drop(
@@ -2486,6 +2561,7 @@ def _apply_issue_decisions(
         day = str(row["day"])
         if participant not in result.index or (participant, day) in dropped_days:
             continue
+        report.mark_handled(row["issue_id"])
         if use_diary:
             timestamp = _diary_patch_timestamp(
                 manual_diary,
@@ -2528,6 +2604,8 @@ def _apply_issue_decisions(
         errors=errors,
         report=report,
     )
+    # Applied, replaced, dropped, or reported above.
+    report.mark_handled(*(context["issue_id"] for _, context in lost_awakenings))
     for participant, row, use_manual_diary in patches:
         day = str(row["day"])
         sample_id = str(row["sample_id"])
@@ -2537,6 +2615,7 @@ def _apply_issue_decisions(
             or (participant, day, sample_id) in dropped_samples
         ):
             continue
+        report.mark_handled(row["issue_id"])
         try:
             _patch_sampling_time(
                 result,
@@ -2560,7 +2639,422 @@ def _apply_issue_decisions(
                 ),
                 stacklevel=3,
             )
+    _report_unapplied_decisions(
+        result,
+        schedule=schedule,
+        events=events,
+        sampling_schedule=sampling_schedule,
+        dropped_participants=dropped_participants,
+        dropped_days=dropped_days,
+        dropped_samples=dropped_samples,
+        manual_diary=manual_diary,
+        timezone=timezone,
+        errors=errors,
+        report=report,
+    )
     return result
+
+
+def _report_unapplied_decisions(
+    result: pd.DataFrame,
+    *,
+    schedule: pd.DataFrame,
+    events: pd.DataFrame,
+    sampling_schedule,
+    dropped_participants: set[str],
+    dropped_days: set[tuple[str, str]],
+    dropped_samples: set[tuple[str, str, str]],
+    manual_diary: pd.DataFrame | None,
+    timezone,
+    errors: str,
+    report: ConversionReport,
+) -> None:
+    """Raise or warn about every entered decision that nothing has applied.
+
+    Entered decisions are ``change``, ``override_expected_sample``, and drops.
+    They are reported unless nothing the user entered is lost. ``accept`` may
+    be a prefilled value and ends with its anomaly, except for a diary sampling
+    time that the results lack. Nothing is applied here.
+    """
+    messages = []
+    for issue_id, decision, context in report.unhandled_decisions():
+        participant = str(context["participant"])
+        day = str(context.get("day"))
+        sample_id = str(context.get("sample_id"))
+        if participant in dropped_participants or _is_dropped(
+            issue_id,
+            decision,
+            context,
+            events=events,
+            override_scans=report.override_scans,
+            scan_samples=report.scan_samples,
+            dropped_days=dropped_days,
+            dropped_samples=dropped_samples,
+        ):
+            continue
+        lost = not report.was_reproduced(issue_id)
+        # Only an applied drop, checked above, makes up for a lost drop.
+        if (
+            lost
+            and decision not in _DROP_DECISIONS
+            and report.is_replaced(context, decision)
+        ):
+            continue
+        expected = schedule.loc[
+            schedule["participant"].astype(str).eq(participant)
+            & schedule["day"].astype(str).eq(day)
+            & schedule["sample_id"].astype(str).eq(sample_id)
+        ]
+        value = decision.value
+
+        def patched_time(
+            use_manual_diary: bool,
+            expected=expected,
+            participant=participant,
+            day=day,
+            sample_id=sample_id,
+        ) -> pd.Timestamp | None:
+            return _patched_sampling_time(
+                result,
+                participant=participant,
+                day=day,
+                sample_id=sample_id,
+                schedule=expected,
+                fallback_schedule=sampling_schedule,
+                manual_diary=manual_diary,
+                use_manual_diary=use_manual_diary,
+                timezone=timezone,
+            )
+
+        if decision == "accept":
+            if not (
+                lost
+                and context.get("code") == "missing_scheduled_sample_event"
+                and len(expected) == 1
+                and pd.isna(result.at[participant, (day, sample_id, "sampling_time")])
+                and patched_time(True) is not None
+                and not any(
+                    issue["code"] == "missing_scheduled_sample_event"
+                    and issue["participant"] == participant
+                    and issue["day"] == day
+                    and issue["sample_id"] == sample_id
+                    for issue in report.issues
+                )
+            ):
+                continue
+            value = "use_manual_diary_sampling_time"
+            reason = (
+                "an accepted proposal is not applied once its issue has changed, "
+                "and the sample has no sampling time"
+            )
+        elif _is_in_place(
+            result,
+            decision,
+            context,
+            events=events,
+            kept=report.kept_scans,
+            patched_time=patched_time,
+        ):
+            continue
+        elif lost:
+            reason = "its issue is not part of the current report"
+            if context.get("code") == "missing_scheduled_sample_event":
+                if expected.empty:
+                    reason += ", and the results contain no such sample"
+                else:
+                    current = result.at[participant, (day, sample_id, "sampling_time")]
+                    if pd.notna(current):
+                        reason += f", and the sample already has the sampling time {current!s}"
+        elif (
+            context.get("code") == "expected_sample_not_in_active_metadata"
+            and decision == "override_expected_sample"
+        ):
+            reason = "the scan it reassigns is not part of the results at that sample"
+        elif (
+            context.get("code") == "multiple_collection_dates"
+            and value in _COLLECTION_DATE_MODES
+        ):
+            reason = "the collection date of the day stays open"
+        else:
+            reason = "this decision has no effect on this issue"
+        label = ", ".join(
+            f"{name}={str(context[name])!r}"
+            for name in ("participant", "day", "sample_id", "code")
+            if context.get(name)
+        )
+        label += f", issue_id={issue_id!r}"
+        entered = f"{str(decision)!r}" + (f" ({value!r})" if value else "")
+        message = (
+            f"Submitted {entered} was not applied: {label}: {reason}. Set the "
+            "decision on an issue of the current report or clear it. If no suitable "
+            "issue is left, correct the results after conversion."
+        )
+        report.mark_handled(issue_id)
+        report.mark_unresolved(issue_id)
+        messages.append((message, issue_id, reason))
+    if messages and errors == "raise":
+        raise SchemaError(" ".join(message for message, _, _ in messages))
+    for message, issue_id, reason in messages:
+        warnings.warn(
+            _RejectedDecisionWarning(message, [issue_id], reason), stacklevel=4
+        )
+
+
+def _is_dropped(
+    issue_id: str,
+    decision: str,
+    context: Mapping,
+    *,
+    events: pd.DataFrame,
+    override_scans: Mapping[str, tuple[object, str]],
+    scan_samples: Mapping[object, str],
+    dropped_days: set[tuple[str, str]],
+    dropped_samples: set[tuple[str, str, str]],
+) -> bool:
+    """Whether applied drops of days or samples cover an unapplied decision.
+
+    A decision about scans follows them to the day and sample they are on now,
+    which need not be those of the old row. Scans that cannot be found are not
+    covered.
+    """
+    participant = str(context["participant"])
+    code = context.get("code")
+    value = getattr(decision, "value", "")
+    details = _details(context)
+
+    if (
+        decision == "override_expected_sample"
+        and code == "expected_sample_not_in_active_metadata"
+    ):
+        if issue_id in override_scans:
+            event, sample_id = override_scans[issue_id]
+        else:
+            event, sample_id = _find_scan(events, participant, details), value
+        if event is None or pd.isna(events.at[event, "_day"]):
+            return False
+        day = str(events.at[event, "_day"])
+        return (participant, day) in dropped_days or (
+            participant,
+            day,
+            sample_id,
+        ) in dropped_samples
+
+    scans = events.loc[
+        events["participant"].astype(str).eq(participant)
+        & events["action"].eq("barcode_scanned")
+        & events["_day"].notna()
+    ]
+    if (
+        decision == "change"
+        and code == "multiple_collection_dates"
+        and value not in _COLLECTION_DATE_MODES
+    ):
+        # Each date is where it was asked to be, or neither place is kept.
+        mapping = _date_mapping(value)
+        scan_dates = scans["timestamp"].dt.strftime("%Y-%m-%d")
+        for collection_date, target in mapping.items():
+            days = set(scans.loc[scan_dates.eq(collection_date), "_day"])
+            if not days or any(
+                day != target
+                and not {(participant, day), (participant, target)} <= dropped_days
+                for day in days
+            ):
+                return False
+        return bool(mapping)
+    if decision == "change" and code == "non_increasing_sampling_times":
+        recordings = _detail_entries(details, "recordings")
+        for recording in recordings:
+            recorded = _instant(recording.get("sampling_time"))
+            # Floor in UTC: local times of the repeated autumn hour are ambiguous.
+            matches = [
+                (index, str(scan["_day"]))
+                for index, scan in scans.iterrows()
+                if str(scan["source_file"]) == recording.get("source_file")
+                and scan["timestamp"].tz_convert("UTC").floor("s") == recorded
+                and (scan["payload"] or {}).get("barcode_value")
+                == recording.get("barcode")
+            ]
+            if len(matches) != 1:
+                return False
+            event, day = matches[0]
+            if (participant, day) not in dropped_days and (
+                participant,
+                day,
+                scan_samples.get(event),
+            ) not in dropped_samples:
+                return False
+        return bool(recordings)
+
+    day = str(context.get("day"))
+    return (participant, day) in dropped_days or (
+        participant,
+        day,
+        str(context.get("sample_id")),
+    ) in dropped_samples
+
+
+def _find_scan(events: pd.DataFrame, participant: str, details: Mapping) -> object:
+    """Return the event of the one raw scan that an override row describes."""
+    if not {"source_file", "timestamp", "scheduled_sample"} <= set(details):
+        return None
+    scans = events.loc[
+        events["participant"].astype(str).eq(participant)
+        & events["action"].eq("barcode_scanned")
+    ]
+    matches = [
+        index
+        for index, scan in scans.iterrows()
+        if str(scan["source_file"]) == details["source_file"]
+        and scan["timestamp"].isoformat() == details["timestamp"]
+        and _scheduled_sample(scan["payload"] or {}) == details["scheduled_sample"]
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _instant(value: object) -> pd.Timestamp | None:
+    """Return the instant of a recorded time with a UTC offset."""
+    if not isinstance(value, str):
+        return None
+    try:
+        time = pd.Timestamp(value)
+    except ValueError:
+        return None
+    return None if pd.isna(time) or time.tzinfo is None else time
+
+
+def _date_mapping(value: object) -> dict:
+    """Return a collection-date mapping, or nothing if a target is no day label."""
+    mapping = _json_object(value)
+    if not all(isinstance(target, str) for target in mapping.values()):
+        return {}
+    return mapping
+
+
+def _detail_entries(details: Mapping, key: str) -> list[dict]:
+    """Return a list of entries from the details of an edited row."""
+    entries = details.get(key)
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def _patched_sampling_time(
+    result: pd.DataFrame, *, participant: str, day: str, sample_id: str, **kwargs
+) -> pd.Timestamp | None:
+    """Return the time a sampling-time patch would set, without setting it.
+
+    ``None`` means that the patch cannot be applied, whatever the reason. A
+    check of an unapplied decision must not fail the conversion.
+    """
+    patched = result.copy()
+    try:
+        _patch_sampling_time(
+            patched,
+            participant=participant,
+            day=day,
+            sample_id=sample_id,
+            **kwargs,
+        )
+    except (
+        AmbiguousTimeError,
+        NonExistentTimeError,
+        OverflowError,
+        TypeError,
+        ValueError,
+    ):
+        return None
+    return patched.at[participant, (day, sample_id, "sampling_time")]
+
+
+def _is_in_place(
+    result: pd.DataFrame,
+    decision: str,
+    context: Mapping,
+    *,
+    events: pd.DataFrame,
+    kept: pd.DataFrame,
+    patched_time: Callable[[bool], pd.Timestamp | None],
+) -> bool:
+    """Whether the results already hold what a decision asks for.
+
+    Without proof this is ``False``, so that the decision is reported.
+    """
+    participant = str(context["participant"])
+    if participant not in result.index:
+        return False
+    day = str(context.get("day"))
+    code = context.get("code")
+    value = getattr(decision, "value", "")
+    details = _details(context)
+    # Only the checks of scans need one; the table has no columns without any.
+    if not kept.empty:
+        kept = kept.loc[kept["participant"].eq(participant)]
+
+    if decision == "override_expected_sample":
+        # The one raw scan of the old row, which must still hold the sample.
+        event = _find_scan(events, participant, details)
+        if event is None or kept.empty:
+            return False
+        holder = kept.loc[kept["_event"].eq(event) & kept["scheduled_sample"].eq(value)]
+        return any(
+            pd.notna(result.at[participant, (other, value, "sampling_time")])
+            for other in holder["day"]
+        )
+    if decision != "change":
+        return False
+    if code == "missing_scheduled_sample_event":
+        if (day, str(context.get("sample_id")), "sampling_time") not in result:
+            return False
+        current = result.at[
+            participant, (day, str(context["sample_id"]), "sampling_time")
+        ]
+        wanted = patched_time(value == "use_manual_diary_sampling_time")
+        return bool(pd.notna(current) and current == wanted)
+    if code == "multiple_collection_dates":
+        if value in _COLLECTION_DATE_MODES:
+            dates = [
+                entry["date"]
+                for entry in _detail_entries(details, "dates")
+                if isinstance(entry.get("date"), str)
+            ]
+            column = (day, _DAY_SAMPLE, "date")
+            if not dates or column not in result.columns:
+                return False
+            current = result.at[participant, column]
+            pick = min if value == "use_earliest_collection_date" else max
+            return bool(
+                pd.notna(current) and current.strftime("%Y-%m-%d") == pick(dates)
+            )
+        if kept.empty:
+            return False
+        scan_dates = kept["sampling_time"].dt.strftime("%Y-%m-%d")
+        mapping = _date_mapping(value)
+        return bool(mapping) and all(
+            scan_dates.eq(collection_date).any()
+            and kept.loc[scan_dates.eq(collection_date), "day"].eq(target).all()
+            for collection_date, target in mapping.items()
+        )
+    if code == "non_increasing_sampling_times":
+        # Every scan of the old row is on this day, in the order of the samples.
+        recordings = _detail_entries(details, "recordings")
+        if kept.empty:
+            return False
+        held = []
+        for recording in recordings:
+            match = kept.loc[
+                kept["day"].eq(day)
+                & kept["source_file"].eq(recording.get("source_file"))
+                & kept["barcode"].eq(recording.get("barcode"))
+                & kept["sampling_time"]
+                .map(lambda time: time.isoformat())
+                .eq(recording.get("sampling_time"))
+            ]
+            if len(match) != 1:
+                return False
+            held.append((match["sample_position"].iloc[0], match["_event"].iloc[0]))
+        times = [events.at[event, "timestamp"] for _, event in sorted(held)]
+        return len(times) > 1 and all(a < b for a, b in zip(times, times[1:]))
+    return False
 
 
 def _lost_drop_conflict(
@@ -2601,6 +3095,7 @@ def _reject_drop(
 ) -> None:
     """Raise or warn about a submitted drop that is not applied."""
     report.reject_drop(target, issue_id=issue_id)
+    report.mark_handled(issue_id)
     context = ", ".join(
         f"{name}={value!r}"
         for name, value in zip(("participant", "day", "sample_id"), target)

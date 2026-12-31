@@ -13,8 +13,13 @@ from tests.test_io_logs import (
     _awakening_diary,
     _epoch_ms,
     _log_line,
+    _metadata_event,
+    _ordering_case,
+    _raw_logs,
     _reregistration_case,
+    _scan_event,
     _study_metadata,
+    _undecided,
 )
 
 
@@ -1661,3 +1666,154 @@ def test_editor_keeps_an_entered_diary_sampling_time_without_a_value(
 
     assert "Not applied" not in editor._status.value
     _strict(raw_logs, editor, diary)
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize(
+    "value", ["use_default", "use_manual_diary_sampling_time"]
+)
+def test_editor_keeps_a_lost_sampling_time(tmp_path, value, from_csv):
+    raw_logs = _reregistration_case(tmp_path, second_day=("a",))
+    diary = _awakening_diary("2025-06-16 05:45")
+    diary["sampling_time_2"] = pd.Timestamp("2025-06-16 06:30")
+    # The old D2/y issue gets a new ID with the re-registration.
+    old = ("missing_scheduled_sample_event", "D2", "y", "change", value)
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], diary, from_csv=from_csv
+    )
+
+    for _ in range(2):
+        editor._refresh_button.click()
+        rows = editor.grid.data.set_index("issue_id")
+        assert rows.at[ids[1], "user_decision_value"] == value
+        assert rows.at[ids[1], "resolution_status"] == "unresolved"
+        assert "Not applied: " in editor._status.value
+        current = rows.loc[
+            rows["code"].eq(old[0]) & rows["sample_id"].eq("y") & (rows.index != ids[1])
+        ]
+        # A prefilled accept would replace the entered decision unnoticed.
+        assert current["user_decision"].tolist() == [""]
+
+    _decide_in_widget(editor, ids[1], "")
+    editor._refresh_button.click()
+
+    assert ids[1] not in set(editor.grid.data["issue_id"])
+    assert "Not applied" not in editor._status.value
+
+
+def _awakening_rows(editor, old_id):
+    rows = editor.grid.data.set_index("issue_id")
+    current = rows.loc[
+        rows["code"].eq("missing_awakening_time")
+        & rows["day"].eq("D2")
+        & (rows.index != old_id)
+    ].index.item()
+    return rows, current
+
+
+def _editor_with_rejected_time(tmp_path, diary, *, from_csv):
+    raw_logs = _reregistration_case(tmp_path, second_day=("a",))
+    # The date does not fit D2, so the time cannot be applied there.
+    old = ("missing_awakening_time", "D2", None, "change", "2025-06-17 05:50")
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], diary, from_csv=from_csv
+    )
+    editor._refresh_button.click()
+    return raw_logs, editor, ids[1]
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+def test_editor_keeps_a_diary_decision_when_the_old_time_is_corrected(
+    tmp_path, from_csv
+):
+    _, editor, old_id = _editor_with_rejected_time(tmp_path, None, from_csv=from_csv)
+    _, current = _awakening_rows(editor, old_id)
+    _decide_in_widget(editor, current, "change", _DIARY_AWAKENING)
+    _decide_in_widget(editor, old_id, "change", "2025-06-16 05:50")
+
+    for _ in range(2):
+        editor._refresh_button.click()
+        rows = editor.grid.data.set_index("issue_id")
+        assert rows.at[current, "user_decision_value"] == _DIARY_AWAKENING
+        decisions = editor.decisions.set_index("issue_id")
+        assert decisions.at[current, "user_decision_value"] == _DIARY_AWAKENING
+        # The decision on the current issue of the day wins over the old row.
+        assert old_id not in rows.index
+        assert decisions.at[old_id, "user_decision_value"] == "2025-06-16 05:50"
+        assert "Not applied: " in editor._status.value
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize("current_decision", ["keep", "typed"])
+def test_editor_settles_an_old_diary_row_replaced_on_the_current_issue(
+    tmp_path, current_decision, from_csv
+):
+    raw_logs, editor, old_id = _editor_with_rejected_time(
+        tmp_path, None, from_csv=from_csv
+    )
+    rows, current = _awakening_rows(editor, old_id)
+    missing = rows.loc[
+        rows["code"].eq("missing_scheduled_sample_event") & rows["sample_id"].eq("y")
+    ].index.item()
+    _decide_in_widget(editor, missing, "keep")
+    _decide_in_widget(editor, old_id, "change", _DIARY_AWAKENING)
+    if current_decision == "keep":
+        _decide_in_widget(editor, current, "keep")
+    else:
+        _decide_in_widget(editor, current, "change", "2025-06-16 05:50")
+
+    editor._refresh_button.click()
+
+    assert editor.grid.data.empty
+    assert "Not applied" not in editor._status.value
+    assert "No longer reported as not applied" in editor._status.value
+    _strict(raw_logs, editor, None)
+
+
+def test_editor_does_not_settle_an_override_with_a_decision_on_another_scan(tmp_path):
+    raw_logs, decisions = _ordering_case(
+        tmp_path, "06:00:00.123", other_expected="bad", other_file=False
+    )
+    path = tmp_path / "issues.csv"
+    decisions.to_csv(path, index=False)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, cw.logs.load_conversion_issue_report(path)
+    )
+
+    for _ in range(2):
+        editor._refresh_button.click()
+
+        rows = editor.grid.data
+        rejected = rows.loc[rows["user_decision"].eq("override_expected_sample")]
+        assert len(rejected) == 1
+        assert "Not applied: " in editor._status.value
+
+
+def test_editor_keeps_the_proposal_of_ambiguous_replacement_candidates(tmp_path):
+    day_one = [
+        _metadata_event("2025-06-15 05:45", ["a", "b"], study_name="A"),
+        _scan_event("2025-06-15 06:00", "a"),
+        _metadata_event("2025-06-16 05:40", ["a", "b"], study_name="A"),
+        _scan_event("2025-06-16 06:00", "bad", "x", "one"),
+        _scan_event("2025-06-16 06:00", "bad", "y", "two"),
+        _metadata_event("2025-06-17 05:40", ["x", "y"], study_name="B"),
+    ]
+    raw_logs = _raw_logs(tmp_path, day_one)
+    first = _undecided(raw_logs)
+    old = first.loc[first["code"].eq("expected_sample_not_in_active_metadata")].copy()
+    old["user_decision"], old["user_decision_value"] = "override_expected_sample", "a"
+    reregistration = first.loc[first["code"].eq("possible_reregistration")].copy()
+    reregistration["user_decision"] = "change"
+    reregistration["user_decision_value"] = '{"registration": 2}'
+    decisions = pd.concat([reregistration, old.iloc[:1]], ignore_index=True)
+    editor = cw.logs.interactive_conversion_issue_report(raw_logs, decisions)
+
+    editor.refresh()
+
+    rows = editor.grid.data
+    current = rows.loc[
+        rows["code"].eq("expected_sample_not_in_active_metadata")
+        & ~rows["issue_id"].isin(old["issue_id"])
+    ]
+    assert len(current) == 2
+    assert current["user_decision"].tolist() == ["accept", "accept"]

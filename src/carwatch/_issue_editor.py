@@ -15,7 +15,9 @@ from typing import Any
 import pandas as pd
 
 from carwatch._conversion_report import (
+    IssueDecision,
     _RejectedDecisionWarning,
+    _replacements,
     normalize_issue_decisions,
 )
 
@@ -54,8 +56,8 @@ class ConversionIssueEditor:
     after a refresh and are still required for a final strict conversion. A
     submitted decision that a refresh did not apply stays in the grid as
     unresolved, with the reason in the status, until it is changed, cleared or
-    replaced. If it is an entered awakening time, the current awakening issue of
-    its day is shown without the prefilled ``accept``.
+    replaced. If it was entered with a value, the current issue of the same kind
+    and target is shown without the prefilled ``accept``.
     """
 
     raw_logs: pd.DataFrame
@@ -179,10 +181,14 @@ class ConversionIssueEditor:
             if key in set(entered)
         }
         rejected.update(kept)
+        for issue_id in _replaced_rows(
+            self._history, refreshed, decisions, rejected, kept
+        ):
+            del rejected[issue_id]
         updated_history = _clear_decisions(
             self._history, deferred_errors.keys() - kept.keys()
         )
-        refreshed = _preserve_unresolved_decisions(updated_history, refreshed)
+        refreshed = _preserve_unresolved_decisions(updated_history, refreshed, kept)
         refreshed = _withdraw_prefilled_accepts(updated_history, refreshed, rejected)
         self._history = _merge_history(updated_history, refreshed)
         self._settled = [key for key in self._rejected if key not in rejected]
@@ -565,9 +571,47 @@ def _merge_history(history: pd.DataFrame, refreshed: pd.DataFrame) -> pd.DataFra
     return normalize_issue_decisions(merged)
 
 
+def _replaced_rows(
+    history: pd.DataFrame,
+    refreshed: pd.DataFrame,
+    submitted: pd.DataFrame,
+    rejected: Collection[str],
+    kept: Collection[str],
+) -> list[str]:
+    """Return old rejected rows that a decision on a current issue replaces.
+
+    The conversion cannot see a diary decision that was left out because the
+    diary has no usable value for it, on the current issue or on the old row.
+    """
+    current = normalize_issue_decisions(refreshed).reset_index()
+    submitted = normalize_issue_decisions(submitted)
+    decided = set(submitted.loc[submitted["user_decision"].ne(""), "issue_id"])
+    decided = {*decided, *kept}
+    issues = current.to_dict("records")
+    old = normalize_issue_decisions(history).reset_index()
+    old = old.loc[
+        old["issue_id"].isin(rejected)
+        & ~old["issue_id"].isin(current["issue_id"])
+        & old["user_decision"].isin([*_VALUE_DECISIONS, "accept"])
+    ]
+    return [
+        row["issue_id"]
+        for _, row in old.iterrows()
+        if any(
+            issue["issue_id"] in decided
+            for issue in _replacements(issues, row, _row_decision(row))
+        )
+    ]
+
+
+def _row_decision(row: pd.Series) -> IssueDecision:
+    return IssueDecision(_text(row["user_decision"]), _text(row["user_decision_value"]))
+
+
 def _preserve_unresolved_decisions(
     history: pd.DataFrame,
     refreshed: pd.DataFrame,
+    kept: Collection[str] = (),
 ) -> pd.DataFrame:
     """Retain explicit editor state instead of restoring advisory defaults."""
     previous = normalize_issue_decisions(history).reset_index().set_index("issue_id")
@@ -576,7 +620,10 @@ def _preserve_unresolved_decisions(
         return normalize_issue_decisions(current)
     # A superseded issue has no submitted decision either, so the report holds
     # the advisory default for it as well.
-    undecided = current["resolution_status"].isin(["unresolved", "superseded"])
+    # A decision that was left out of the conversion can hold an older time there.
+    undecided = current["resolution_status"].isin(
+        ["unresolved", "superseded"]
+    ) | current["issue_id"].isin(kept)
     known = current["issue_id"].isin(previous.index)
     for row_index in current.index[undecided & known]:
         issue_id = str(current.at[row_index, "issue_id"])
@@ -592,26 +639,26 @@ def _withdraw_prefilled_accepts(
     refreshed: pd.DataFrame,
     rejected: Collection[str],
 ) -> pd.DataFrame:
-    """Leave the current issue of a rejected awakening time unresolved.
+    """Leave the issue that could replace a rejected entered decision unresolved.
 
-    Its prefilled ``accept`` would otherwise replace the entered time at the
+    Its prefilled ``accept`` would otherwise replace the entered decision at the
     next refresh. Issues in ``history`` keep their decision.
     """
     previous = normalize_issue_decisions(history).reset_index()
     entered = previous.loc[
         previous["issue_id"].isin(rejected)
-        & previous["code"].eq("missing_awakening_time")
-        & previous["user_decision"].eq("change")
+        & previous["user_decision"].isin(_VALUE_DECISIONS)
     ]
-    days = set(zip(entered["participant"], entered["day"]))
     current = normalize_issue_decisions(refreshed).reset_index()
-    for row_index, row in current.iterrows():
-        if (
-            row["code"] == "missing_awakening_time"
-            and row["issue_id"] not in set(previous["issue_id"])
-            and (row["participant"], row["day"]) in days
-        ):
-            current.loc[row_index, ["user_decision", "user_decision_value"]] = ""
+    issues = current.to_dict("records")
+    replacing = {
+        issue["issue_id"]
+        for _, old in entered.iterrows()
+        for issue in _replacements(issues, old, _row_decision(old))
+    }
+    replacing -= set(previous["issue_id"])
+    rows = current["issue_id"].isin(replacing)
+    current.loc[rows, ["user_decision", "user_decision_value"]] = ""
     return normalize_issue_decisions(current)
 
 

@@ -1041,7 +1041,7 @@ def _registration_scans(
                 "day": str(day),
                 "scheduled_sample": scheduled_sample,
                 "sample_position": sample_position,
-                "sampling_time": row["timestamp"].floor("s"),
+                "sampling_time": _floor_seconds(row["timestamp"]),
                 "barcode": payload.get("barcode_value"),
                 "recorded_sample": recorded_sample,
                 "day_expected": payload.get("day_expected"),
@@ -2043,7 +2043,7 @@ def _registration_day_context(
     if candidate is None:
         return collection_date, None
     return collection_date, {
-        "awakening_time": candidate["timestamp"].floor("s"),
+        "awakening_time": _floor_seconds(candidate["timestamp"]),
         "awakening_type": {
             "spontaneous_awakening": "spontaneous_awakening",
             "alarm_stop": "alarm",
@@ -2865,12 +2865,11 @@ def _is_dropped(
         recordings = _detail_entries(details, "recordings")
         for recording in recordings:
             recorded = _instant(recording.get("sampling_time"))
-            # Floor in UTC: local times of the repeated autumn hour are ambiguous.
             matches = [
                 (index, str(scan["_day"]))
                 for index, scan in scans.iterrows()
                 if str(scan["source_file"]) == recording.get("source_file")
-                and scan["timestamp"].tz_convert("UTC").floor("s") == recorded
+                and _is_same_second(scan["timestamp"], recorded)
                 and (scan["payload"] or {}).get("barcode_value")
                 == recording.get("barcode")
             ]
@@ -2912,14 +2911,32 @@ def _find_scan(events: pd.DataFrame, participant: str, details: Mapping) -> obje
 
 
 def _instant(value: object) -> pd.Timestamp | None:
-    """Return the instant of a recorded time with a UTC offset."""
+    """Return a recorded time from issue details, with its UTC offset if any."""
     if not isinstance(value, str):
         return None
     try:
         time = pd.Timestamp(value)
     except ValueError:
         return None
-    return None if pd.isna(time) or time.tzinfo is None else time
+    return None if pd.isna(time) else time
+
+
+def _floor_seconds(timestamp: pd.Timestamp) -> pd.Timestamp:
+    """Floor to whole seconds without re-interpreting the local time.
+
+    Flooring a local time directly fails in the repeated hour of a clock change,
+    so timezone-aware values are floored as instants.
+    """
+    if timestamp.tzinfo is None:
+        return timestamp.floor("s")
+    return timestamp.tz_convert("UTC").floor("s").tz_convert(timestamp.tz)
+
+
+def _is_same_second(timestamp: pd.Timestamp, recorded: pd.Timestamp | None) -> bool:
+    """Compare a scan time with a recorded time, both with or without timezone."""
+    if recorded is None or (timestamp.tzinfo is None) != (recorded.tzinfo is None):
+        return False
+    return _floor_seconds(timestamp) == recorded
 
 
 def _date_mapping(value: object) -> dict:

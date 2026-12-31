@@ -5551,3 +5551,184 @@ def test_outcome_does_not_depend_on_another_participant(tmp_path, other_particip
     result = _not_reported(raw_logs, decisions)
 
     assert result.at["01", ("D1", "day", "date")].day == 15
+
+
+def _utc_ms(value):
+    return int(pd.Timestamp(value, tz="UTC").timestamp() * 1000)
+
+
+def _clock_change_logs(tmp_path, scans, *, awakening=None, tz="Europe/Berlin"):
+    """Build logs of samples ``a`` and ``b`` from UTC ``(sample, time)`` scans."""
+    first = pd.Timestamp(awakening or min(time for _, time in scans))
+    content = _log_line(
+        _utc_ms(first - pd.Timedelta(hours=1)),
+        "study_metadata",
+        _study_metadata(["a", "b"], study_name="clock-change")
+        | {"saliva_times": [0, 60], "check_duplicates": True},
+    )
+    if awakening is not None:
+        content += _log_line(_utc_ms(awakening), "spontaneous_awakening", {"id": 0})
+    for index, (sample, time) in enumerate(scans):
+        content += _log_line(
+            _utc_ms(time),
+            "barcode_scanned",
+            {
+                "sample_expected": sample,
+                "sample_scanned": sample,
+                "barcode_value": f"{sample}-{index if tz is None else 1}",
+            },
+        )
+    local_date = first.tz_localize("UTC").tz_convert(tz or "UTC")
+    path = tmp_path / f"carwatch_demo_01_{local_date:%Y%m%d}.csv"
+    path.write_text(content)
+    return cw.io.load_raw_logs(path, tz=tz)
+
+
+@pytest.mark.parametrize("errors", ["warn", "raise"])
+@pytest.mark.parametrize(
+    ("tz", "instant", "expected"),
+    [
+        ("Europe/Berlin", "2025-10-26 00:30:00.700", "2025-10-26T02:30:00+02:00"),
+        ("Europe/Berlin", "2025-10-26 01:30:00.700", "2025-10-26T02:30:00+01:00"),
+        # The clock goes back by half an hour.
+        ("Australia/Lord_Howe", "2025-04-05 14:45:00.700", "2025-04-06T01:45:00+11:00"),
+        ("Australia/Lord_Howe", "2025-04-05 15:15:00.700", "2025-04-06T01:45:00+10:30"),
+        ("Asia/Kathmandu", "2025-10-26 00:30:00.700", "2025-10-26T06:15:00+05:45"),
+        ("Europe/Berlin", "2025-03-30 01:30:00.700", "2025-03-30T03:30:00+02:00"),
+        ("UTC", "2025-10-26 01:30:00.700", "2025-10-26T01:30:00+00:00"),
+    ],
+)
+def test_scan_and_awakening_times_around_a_clock_change(
+    tmp_path, tz, instant, expected, errors
+):
+    later = str(pd.Timestamp(instant) + pd.Timedelta(hours=1))
+    raw_logs = _clock_change_logs(
+        tmp_path, [("a", instant), ("b", later)], awakening=instant, tz=tz
+    )
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(raw_logs, errors=errors)
+
+    for column in [("D1", "day", "awakening_time"), ("D1", "a", "sampling_time")]:
+        assert result.loc["01", column].isoformat() == expected
+        assert str(result[column].dtype) == f"datetime64[ns, {tz}]"
+    events = cw.logs.extract_sample_events_from_summary(result)
+    assert events["time_min"].tolist() == [0.0, 60.0]
+
+
+def test_order_and_elapsed_time_across_the_repeated_hour(tmp_path):
+    raw_logs = _clock_change_logs(
+        tmp_path,
+        [("a", "2025-10-26 00:30"), ("b", "2025-10-26 01:30")],
+        awakening="2025-10-26 00:30",
+    )
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs, errors="raise"
+    )
+
+    events = cw.logs.extract_sample_events_from_summary(result)
+    assert events["time_min"].tolist() == [0.0, 60.0]
+    assert result.loc["01", ("D1", "b", "time_deviation_min")] == 0.0
+    assert cw.compliance.find_sampling_anomalies(result).empty
+    assert cw.compliance.find_non_compliant_samples(result).empty
+    relative = cw.saliva.utils.sample_times_datetime_to_minute(
+        events["sampling_time"].unstack("scheduled_sample")
+    )
+    assert relative.iloc[0].tolist() == [0.0, 60.0]
+
+    cw.io.save_study_results(result, tmp_path / "results.csv")
+    reloaded = cw.io.load_study_results(tmp_path / "results.csv")
+    assert_frame_equal(
+        cw.logs.extract_sample_events_from_summary(reloaded)[
+            ["sampling_time", "awakening_time", "time_min"]
+        ],
+        events[["sampling_time", "awakening_time", "time_min"]],
+    )
+
+
+def test_scans_in_the_wrong_occurrence_order_can_be_sorted(tmp_path):
+    raw_logs = _clock_change_logs(
+        tmp_path, [("a", "2025-10-26 01:30"), ("b", "2025-10-26 00:30")]
+    )
+    with pytest.warns(UserWarning, match="sample-position order"):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True
+        )
+    report["issues"].to_csv(tmp_path / "issues.csv")
+    decisions = cw.logs.load_conversion_issue_report(tmp_path / "issues.csv")
+    issue = _issue_mask(decisions, "non_increasing_sampling_times")
+    decisions.loc[issue, "user_decision"] = "change"
+    decisions.loc[issue, "user_decision_value"] = "sort_samples_by_time"
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs, errors="raise", issue_decisions=decisions
+    )
+
+    assert [
+        result.loc["01", ("D1", sample, "sampling_time")].isoformat()
+        for sample in ["a", "b"]
+    ] == ["2025-10-26T02:30:00+02:00", "2025-10-26T02:30:00+01:00"]
+
+
+def test_duplicate_scans_in_both_occurrences_stay_distinct(tmp_path):
+    raw_logs = _clock_change_logs(
+        tmp_path,
+        [
+            ("a", "2025-10-26 00:30"),
+            ("a", "2025-10-26 01:30"),
+            ("b", "2025-10-26 02:30"),
+        ],
+    )
+    with pytest.warns(UserWarning):
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True
+        )
+    details = json.loads(report["issues"].iloc[0]["details"])
+    assert [row["timestamp"] for row in details["occurrences"]] == [
+        "2025-10-26T02:30:00+02:00",
+        "2025-10-26T02:30:00+01:00",
+    ]
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs, errors="raise", issue_decisions=report["issues"]
+    )
+
+    assert result.loc["01", ("D1", "a", "sampling_time")].isoformat() == (
+        "2025-10-26T02:30:00+02:00"
+    )
+
+
+def test_drop_day_after_a_sorting_of_timezone_naive_logs(tmp_path):
+    raw_logs = _clock_change_logs(
+        tmp_path,
+        [
+            ("b", "2025-05-15 06:00"),
+            ("b", "2025-05-15 06:10"),
+            ("a", "2025-05-15 06:30"),
+        ],
+        tz=None,
+    )
+
+    def convert(decisions):
+        return cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True, issue_decisions=decisions
+        )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        decisions = convert(None)[1]["issues"]
+        duplicate = _issue_mask(decisions, "duplicate_scheduled_sample_events")
+        decisions.loc[duplicate, "user_decision"] = "accept"
+        decisions = convert(decisions)[1]["issues"]
+    ordering = _issue_mask(decisions, "non_increasing_sampling_times")
+    decisions.loc[ordering, "user_decision"] = "change"
+    decisions.loc[ordering, "user_decision_value"] = "sort_samples_by_time"
+    duplicate = _issue_mask(decisions, "duplicate_scheduled_sample_events")
+    decisions.loc[duplicate, "user_decision"] = "drop_day"
+
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs, errors="raise", issue_decisions=decisions
+    )
+
+    assert pd.isna(result.loc["01", ("D1", "a", "sampling_time")])
+    assert pd.isna(result.loc["01", ("D1", "day", "date")])

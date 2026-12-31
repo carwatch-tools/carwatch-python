@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A scan or awakening in the repeated hour of the autumn clock change no longer
+  stops the conversion with `AmbiguousTimeError`. The time keeps its UTC offset,
+  so both occurrences of the hour stay different instants. Such a recording now
+  returns values; other results do not change.
 - Every entered decision (`change`, `override_expected_sample`, or a drop) that
   is not applied now raises with `errors="raise"` and warns with
   `errors="warn"`. Before, some were ignored without notice: for example a

@@ -53,10 +53,11 @@ Decision fields
 
     A drop also takes effect when another submitted correction changes or
     removes the issue that carries it. Such a drop is not applied if its
-    participant, day, or sample is not part of the results, if a
-    re-registration or collection-date decision moved data into or out of the
-    day, or, for ``drop_sample``, if the sample holds a scan that another
-    decision assigned to it. ``drop_participant`` on a cohort-wide issue is never applied. In
+    participant, day, or sample is not part of the results, if the day belongs
+    to a registration that a re-registration or collection-date decision moved
+    data into or out of (this covers all days of that registration), or, for
+    ``drop_sample``, if the sample holds a scan that another decision assigned
+    to it. ``drop_participant`` on a cohort-wide issue is never applied. In
     these cases ``errors="raise"`` stops conversion, and ``errors="warn"``
     warns and keeps the data. Set the drop on an issue of the report created
     with your current decisions, or clear it. If no suitable issue is left,

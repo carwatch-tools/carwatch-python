@@ -17,11 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped is missing from the results.
 - Such a drop on a changed or removed issue is not applied, and now raises with
   `errors="raise"` and warns with `errors="warn"`, if its participant, day, or
-  sample is not part of the results, if a re-registration or collection-date
-  decision moved data into or out of the day, or, for `drop_sample`, if the
-  sample holds a scan that another decision assigned to it. A drop on an issue
-  that is still part of the report applies to the day or sample as it is after
-  all corrections, as before.
+  sample is not part of the results, if the day belongs to a registration that a
+  re-registration or collection-date decision moved data into or out of (this
+  covers all days of that registration), or, for `drop_sample`, if the sample
+  holds a scan that another decision assigned to it. A drop on an issue that is
+  still part of the report applies to the day or sample as it is after all
+  corrections, as before.
 - `drop_participant` on a cohort-wide issue, which was ignored without notice,
   now raises or warns.
 - A drop whose issue was changed by accepting a collection date or a sample

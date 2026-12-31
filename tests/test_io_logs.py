@@ -3941,7 +3941,7 @@ def _convert_awakening(raw_logs, decisions, errors="raise", diary=None):
             manual_diary=diary,
             create_report=True,
         )
-    messages = [str(w.message) for w in caught if w.category is UserWarning]
+    messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
     return result, report["issues"].reset_index(), messages
 
 
@@ -4154,7 +4154,7 @@ def test_lost_awakening_time_is_not_put_on_an_emptied_day(tmp_path):
 
     result, _, messages = _convert_awakening(raw_logs, decisions, "warn")
 
-    assert any("collection date of day 'D4'" in message for message in messages)
+    assert any("belongs to day 'D4'" in message for message in messages)
     assert _awakening(result, "D2") == (None, None, None)
     assert _awakening(result, "D4") == ("2025-06-16", None, None)
 
@@ -4307,3 +4307,156 @@ def test_invented_awakening_decision_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="not reproduced"):
         _convert_awakening(raw_logs, decisions, "warn")
+
+
+def _with_current_issue(raw_logs, decisions, code, action, value="", *, day):
+    """Add a decision on an issue as the report after the other decisions lists it."""
+    base = decisions.loc[~decisions["code"].isin([code])]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", issue_decisions=base, create_report=True
+        )
+    issues = report["issues"].reset_index()
+    row = issues.loc[issues["code"].eq(code) & issues["day"].eq(day)].copy()
+    assert len(row) > 0
+    assert not set(row["issue_id"]) & set(decisions["issue_id"])
+    row["user_decision"] = action
+    row["user_decision_value"] = value
+    return pd.concat([decisions, row[decisions.columns]], ignore_index=True)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "new_value", "expected"),
+    [
+        ("2025-06-16 05:50", "keep", "", None),
+        ("2025-06-17 05:50", "change", "2025-06-16 05:50", "2025-06-16 05:50"),
+        ("2025-06-17 05:50", "keep", "", None),
+        (_DIARY_AWAKENING, "change", "2025-06-16 05:50", "2025-06-16 05:50"),
+    ],
+)
+def test_decision_on_the_current_awakening_issue_replaces_a_lost_one(
+    tmp_path, old, new, new_value, expected
+):
+    raw_logs = _reregistration_case(tmp_path, second_day=("a",))
+    decisions = _awakening_decisions(raw_logs, "change", old)
+    code = "missing_awakening_time"
+    decisions = _with_current_issue(
+        raw_logs, decisions, code, new, new_value, day="D2"
+    )
+
+    result, issues, messages = _convert_awakening(
+        raw_logs, decisions, "warn", _awakening_diary("2025-06-16 05:45")
+    )
+
+    assert _awakening(result, "D2")[1] == expected
+    assert not [message for message in messages if "not applied" in message]
+    issue = issues.loc[issues["code"].eq(code) & issues["day"].eq("D2")].iloc[0]
+    assert (issue["user_decision"], issue["user_decision_value"]) == (new, new_value)
+
+
+def _emptied_day_case(tmp_path, *second_day_scans):
+    """Return raw logs whose D2 scans a re-registration moves to D4."""
+    samples = ["a", "b", "c"]
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event(
+                "2025-06-15 05:55", samples, study_days=2, study_name="A"
+            ),
+            _scan_event("2025-06-15 06:00", "a", barcode="1", day_expected=1),
+            _metadata_event(
+                "2025-06-16 05:55", samples, study_days=2, study_name="A"
+            ),
+            *second_day_scans,
+            _metadata_event(
+                "2025-06-18 05:55", ["x", "y", "z"], study_days=2, study_name="B"
+            ),
+        ],
+    )
+    return raw_logs, _awakening_decisions(raw_logs, "change", "2025-06-16 05:50")
+
+
+def test_lost_awakening_time_is_not_put_on_the_date_of_a_dropped_day(tmp_path):
+    raw_logs, decisions = _emptied_day_case(
+        tmp_path, _scan_event("2025-06-16 06:00", "a", day_expected=2)
+    )
+    decisions = _with_current_issue(
+        raw_logs, decisions, "missing_awakening_time", "drop_day", day="D4"
+    )
+    decisions = _with_current_issue(
+        raw_logs,
+        decisions.loc[
+            ~(
+                decisions["day"].eq("D2")
+                & decisions["code"].eq("missing_scheduled_sample_event")
+            ).fillna(False)
+        ],
+        "missing_scheduled_sample_event",
+        "change",
+        "use_default",
+        day="D2",
+    )
+
+    result, _, messages = _convert_awakening(raw_logs, decisions, "warn")
+
+    assert any("belongs to day 'D4'" in message for message in messages)
+    assert _awakening(result, "D2") == (None, None, None)
+    assert result.loc["01", "D2"].xs("sampling_time", level="variable").isna().all()
+
+
+def test_lost_awakening_time_sees_scans_of_days_without_a_date(tmp_path):
+    raw_logs, decisions = _emptied_day_case(
+        tmp_path,
+        _scan_event("2025-06-16 06:00", "a", day_expected=2),
+        _scan_event("2025-06-17 06:30", "b", day_expected=2),
+    )
+
+    result, _, messages = _convert_awakening(raw_logs, decisions, "warn")
+
+    assert any("belongs to day 'D4'" in message for message in messages)
+    assert _awakening(result, "D2") == (None, None, None)
+    assert _awakening(result, "D4") == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "diary", [None, _awakening_diary("2025-06-16 05:45", day="D1")]
+)
+def test_lost_accepted_proposal_without_a_diary_time_is_quiet(tmp_path, diary):
+    raw_logs = _reregistration_case(tmp_path)
+    decisions = _awakening_decisions(raw_logs, "accept")
+
+    result, _, messages = _convert_awakening(raw_logs, decisions, diary=diary)
+
+    assert _awakening(result, "D2") == ("2025-06-16", None, None)
+    assert messages == []
+
+
+def test_pending_awakening_time_of_a_dropped_day_is_superseded(tmp_path):
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event("2025-06-16 05:45", ["a", "b", "c", "d"]),
+            _scan_event("2025-06-16 06:30", "a"),
+            _scan_event("2025-06-16 06:10", "b"),
+            _scan_event("2025-06-16 06:50", "bad"),
+        ],
+    )
+    decisions = _undecided(raw_logs)
+    _decide(
+        decisions,
+        "expected_sample_not_in_active_metadata",
+        "override_expected_sample",
+        "c",
+    )
+    _decide(decisions, "missing_scheduled_sample_event", "keep", sample_id="d")
+    _decide(decisions, "missing_awakening_time", "change", "2025-06-16 05:40")
+    decisions = _with_current_issue(
+        raw_logs, decisions, "non_increasing_sampling_times", "accept", day="D1"
+    )
+
+    result, issues, _ = _convert_awakening(raw_logs, decisions)
+
+    assert result.loc["01", "D1"].isna().all()
+    issue = issues.loc[issues["code"].eq("missing_awakening_time")].iloc[0]
+    assert issue["resolution_status"] == "superseded"

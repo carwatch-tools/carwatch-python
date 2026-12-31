@@ -78,6 +78,18 @@ _DAY_SCAN_ISSUE_CODES = {
 }
 
 
+class _RejectedDecisionWarning(UserWarning):
+    """Warning about a submitted decision that was not applied.
+
+    It carries the issue IDs, so that the issue editor can show these rows.
+    """
+
+    def __init__(self, message: str, issue_ids: list[str], reason: str):
+        super().__init__(message)
+        self.issue_ids = [str(issue_id) for issue_id in issue_ids]
+        self.reason = reason
+
+
 class IssueDecision(str):
     """A decision action carrying an optional parameter value."""
 
@@ -292,7 +304,7 @@ class ConversionReport:
         """Return awakening-time decisions whose issue was not reproduced."""
         self.validate_decisions_encountered()
         return [
-            (decision, self.decision_contexts[issue_id])
+            (decision, {**self.decision_contexts[issue_id], "issue_id": issue_id})
             for issue_id, decision in sorted(self.decisions.items())
             if decision in {"accept", "change"}
             and self.decision_contexts[issue_id].get("code") == "missing_awakening_time"
@@ -330,7 +342,7 @@ class ConversionReport:
         """
         self.validate_decisions_encountered()
         return [
-            (str(decision), self.decision_contexts[issue_id])
+            (str(decision), {**self.decision_contexts[issue_id], "issue_id": issue_id})
             for issue_id, decision in sorted(self.decisions.items())
             if decision in _DROP_DECISIONS
             and issue_id not in self._encountered_decisions

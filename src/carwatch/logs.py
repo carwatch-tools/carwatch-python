@@ -15,6 +15,7 @@ from pytz.exceptions import AmbiguousTimeError, NonExistentTimeError
 
 from carwatch._conversion_report import (
     _COLLECTION_DATE_MODES,
+    _DROP_DECISIONS,
     _details,
     _json_object,
     _RejectedDecisionWarning,
@@ -498,6 +499,16 @@ def convert_raw_logs_to_study_manager_summary(
     ``use_manual_diary_awakening_time`` proposal is not applied to a changed
     issue; if the diary has an awakening time for the day, the day has none, and
     no issue of the report asks for one, this raises or warns as well.
+
+    The same holds for every other entered decision (``change``,
+    ``override_expected_sample``, or a drop): if it is not applied,
+    ``errors="raise"`` raises and ``errors="warn"`` warns. Nothing is applied by
+    guessing a new target. It stays quiet if an applied drop covers it, if a
+    decision on the current issue of the same kind and target replaces it, or if
+    the results already hold what it asks for. ``keep`` and empty cells ask for
+    nothing, and an ``accept`` ends with its anomaly, except for the diary
+    proposals: a sampling time is reported like the awakening time above if the
+    diary has a value, the sample has no time, and no issue asks for one.
 
     Diary actions require the exact participant/day/position cell and fail
     explicitly if it is absent. Raw timestamps, barcodes, source files, and
@@ -2624,7 +2635,12 @@ def _report_unapplied_decisions(
         ):
             continue
         lost = not report.was_reproduced(issue_id)
-        if lost and report.is_replaced(context, decision):
+        # Only an applied drop, checked above, makes up for a lost drop.
+        if (
+            lost
+            and decision not in _DROP_DECISIONS
+            and report.is_replaced(context, decision)
+        ):
             continue
         expected = schedule.loc[
             schedule["participant"].astype(str).eq(participant)

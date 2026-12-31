@@ -69,6 +69,36 @@ Decision fields
     Accepting a proposed ``drop_day`` is different from deciding ``drop_day``:
     if another correction removes the anomaly, the day is kept.
 
+Awakening times and changed issues
+----------------------------------
+
+Another submitted correction can change or remove a
+``missing_awakening_time`` issue, so that its ``issue_id`` is no longer part of
+the report. A time that you entered with ``change``, typed or
+``use_manual_diary_awakening_time``, still takes effect on the ``participant``
+and ``day`` of the submitted row, so keep these columns unchanged. It is not
+applied if
+
+* the participant or day is not part of the results,
+* the day already has an awakening time, for example one recorded by the app,
+* the date of the time differs from the collection date of the day,
+* the day has no collection date and the date of the time is that of another
+  day,
+* the submitted rows give different times for the day, or
+* for the diary time, a re-registration or collection-date decision moved data
+  into or out of the registration of the day.
+
+In these cases ``errors="raise"`` stops conversion, and ``errors="warn"`` warns
+and keeps the data. Set the time on an issue of the report created with your
+current decisions, or clear it. If no suitable issue is left, set the time in
+the results after conversion. A drop of the day or participant takes precedence
+over the time.
+
+Accepting the proposed diary time is different from entering it: it is not
+applied to a changed issue. A recorded awakening is kept. If the day has no
+awakening time and no issue asks for one, conversion raises or warns, so clear
+the decision.
+
 An empty decision is unresolved. ``errors="raise"`` then stops conversion;
 ``errors="warn"`` returns advisory results and issues.
 

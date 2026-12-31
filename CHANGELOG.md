@@ -30,6 +30,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A drop whose issue was changed by accepting a collection date or a sample
   override no longer fails with "Issue decisions contain IDs that were not
   reproduced".
+- A manual awakening time entered with `change` (a typed time or
+  `use_manual_diary_awakening_time`) could be silently lost when another
+  submitted decision changed or removed its `missing_awakening_time` issue, for
+  example by changing a re-registration. The day then had no awakening time, or
+  the app's time, without notice, also with `errors="raise"`. This affects
+  1.0.0 and 1.0.1. Recheck results made with manual awakening times: convert
+  again and compare, or check that every entered time is in the results. Such a
+  time is now applied if its day has no awakening time and its date matches the
+  day's collection date. Otherwise it raises with `errors="raise"` and warns
+  with `errors="warn"`; the conversion guide lists the cases. An accepted diary
+  proposal is not applied to a changed issue, and now raises or warns if the
+  day has no awakening time and no issue asks for one.
+- A manual awakening time whose issue was changed by accepting a collection
+  date, sample override, duplicate scan, registration order, or
+  re-registration no longer fails with "Issue decisions contain IDs that were
+  not reproduced".
 - The interactive conversion-issue editor no longer always shows **Leave
   unresolved** in the decision dropdown, which resolves the known limitation
   listed under 1.0.1. It now shows the stored decision, and choosing **Leave

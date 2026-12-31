@@ -1661,3 +1661,105 @@ def test_editor_keeps_an_entered_diary_sampling_time_without_a_value(
 
     assert "Not applied" not in editor._status.value
     _strict(raw_logs, editor, diary)
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize(
+    "value", ["use_default", "use_manual_diary_sampling_time"]
+)
+def test_editor_keeps_a_lost_sampling_time(tmp_path, value, from_csv):
+    raw_logs = _reregistration_case(tmp_path, second_day=("a",))
+    diary = _awakening_diary("2025-06-16 05:45")
+    diary["sampling_time_2"] = pd.Timestamp("2025-06-16 06:30")
+    # The old D2/y issue gets a new ID with the re-registration.
+    old = ("missing_scheduled_sample_event", "D2", "y", "change", value)
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], diary, from_csv=from_csv
+    )
+
+    for _ in range(2):
+        editor._refresh_button.click()
+        rows = editor.grid.data.set_index("issue_id")
+        assert rows.at[ids[1], "user_decision_value"] == value
+        assert rows.at[ids[1], "resolution_status"] == "unresolved"
+        assert "Not applied: " in editor._status.value
+        current = rows.loc[
+            rows["code"].eq(old[0]) & rows["sample_id"].eq("y") & (rows.index != ids[1])
+        ]
+        # A prefilled accept would replace the entered decision unnoticed.
+        assert current["user_decision"].tolist() == [""]
+
+    _decide_in_widget(editor, ids[1], "")
+    editor._refresh_button.click()
+
+    assert ids[1] not in set(editor.grid.data["issue_id"])
+    assert "Not applied" not in editor._status.value
+
+
+def _awakening_rows(editor, old_id):
+    rows = editor.grid.data.set_index("issue_id")
+    current = rows.loc[
+        rows["code"].eq("missing_awakening_time")
+        & rows["day"].eq("D2")
+        & (rows.index != old_id)
+    ].index.item()
+    return rows, current
+
+
+def _editor_with_rejected_time(tmp_path, diary, *, from_csv):
+    raw_logs = _reregistration_case(tmp_path, second_day=("a",))
+    # The date does not fit D2, so the time cannot be applied there.
+    old = ("missing_awakening_time", "D2", None, "change", "2025-06-17 05:50")
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], diary, from_csv=from_csv
+    )
+    editor._refresh_button.click()
+    return raw_logs, editor, ids[1]
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+def test_editor_keeps_a_diary_decision_when_the_old_time_is_corrected(
+    tmp_path, from_csv
+):
+    _, editor, old_id = _editor_with_rejected_time(tmp_path, None, from_csv=from_csv)
+    _, current = _awakening_rows(editor, old_id)
+    _decide_in_widget(editor, current, "change", _DIARY_AWAKENING)
+    _decide_in_widget(editor, old_id, "change", "2025-06-16 05:50")
+
+    for _ in range(2):
+        editor._refresh_button.click()
+        rows = editor.grid.data.set_index("issue_id")
+        assert rows.at[current, "user_decision_value"] == _DIARY_AWAKENING
+        decisions = editor.decisions.set_index("issue_id")
+        assert decisions.at[current, "user_decision_value"] == _DIARY_AWAKENING
+        # The decision on the current issue of the day wins over the old row.
+        assert old_id not in rows.index
+        assert decisions.at[old_id, "user_decision_value"] == "2025-06-16 05:50"
+        assert "Not applied: " in editor._status.value
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize("current_decision", ["keep", "typed"])
+def test_editor_settles_an_old_diary_row_replaced_on_the_current_issue(
+    tmp_path, current_decision, from_csv
+):
+    raw_logs, editor, old_id = _editor_with_rejected_time(
+        tmp_path, None, from_csv=from_csv
+    )
+    rows, current = _awakening_rows(editor, old_id)
+    missing = rows.loc[
+        rows["code"].eq("missing_scheduled_sample_event") & rows["sample_id"].eq("y")
+    ].index.item()
+    _decide_in_widget(editor, missing, "keep")
+    _decide_in_widget(editor, old_id, "change", _DIARY_AWAKENING)
+    if current_decision == "keep":
+        _decide_in_widget(editor, current, "keep")
+    else:
+        _decide_in_widget(editor, current, "change", "2025-06-16 05:50")
+
+    editor._refresh_button.click()
+
+    assert editor.grid.data.empty
+    assert "Not applied" not in editor._status.value
+    assert "No longer reported as not applied" in editor._status.value
+    _strict(raw_logs, editor, None)

@@ -4510,3 +4510,323 @@ def test_rejected_decision_warning_survives_pickling():
         ["id-1"],
         "reason",
     )
+
+
+_SECOND_REGISTRATION = ("possible_reregistration", "change", '{"registration": 2}')
+
+
+def _moved_scans_case(tmp_path, *scans):
+    """Return raw logs whose D2 scans a changed re-registration moves to ``x, y``.
+
+    Each scan is ``(time, expected, recorded)`` on 06-16. In the first report
+    they belong to registration ``a, b``.
+    """
+    return _raw_logs(
+        tmp_path,
+        [
+            _metadata_event("2025-06-15 05:50", ["a", "b"], study_name="A"),
+            _awakening_event("2025-06-15 05:55"),
+            _scan_event("2025-06-15 06:00", "a", barcode="101"),
+            _scan_event("2025-06-15 06:30", "b", barcode="102"),
+            _metadata_event("2025-06-16 05:55", ["a", "b"], study_name="A"),
+            _awakening_event("2025-06-16 05:58"),
+            *(
+                _scan_event(f"2025-06-16 {time}", expected, recorded, barcode=time)
+                for time, expected, recorded in scans
+            ),
+            _metadata_event("2025-06-17 05:55", ["x", "y"], study_name="B"),
+        ],
+    )
+
+
+def _lost_row(decisions, code, action, value="", *, day="D2", sample_id=None):
+    """Append a decision of an earlier report whose issue is gone."""
+    return _with_row(
+        decisions,
+        participant="01",
+        code=code,
+        issue_id=f"earlier-{code}-{sample_id}",
+        day=day,
+        sample_id=sample_id,
+        sample_position=pd.NA if sample_id is None else 2,
+        details="{}",
+        user_decision=action,
+        user_decision_value=value,
+    )
+
+
+def _sampling_diary(*times, day="D2"):
+    row = {"participant": "01", "day": day, "date": "2025-06-16"}
+    row["awakening_time"] = pd.Timestamp("2025-06-16 05:58")
+    for position, time in enumerate(times, start=1):
+        row[f"sampling_time_{position}"] = (
+            pd.NaT if time is None else pd.Timestamp(f"2025-06-16 {time}")
+        )
+    return pd.DataFrame([row]).set_index(["participant", "day"])
+
+
+def _assert_quiet(raw_logs, decisions, diary=None):
+    result, _, messages = _convert_awakening(raw_logs, decisions, "raise", diary)
+    assert not [message for message in messages if "not applied" in message]
+    return result
+
+
+def _issue_id_of(decisions, code, day=None, sample_id=None):
+    mask = decisions["code"].eq(code)
+    if day is not None:
+        mask &= decisions["day"].eq(day)
+    if sample_id is not None:
+        mask &= decisions["sample_id"].eq(sample_id)
+    return decisions.loc[mask.fillna(False), "issue_id"].iloc[0]
+
+
+def _lost_sampling_case(tmp_path, value, sample_id="y"):
+    """Lose a sampling-time decision next to an override proposal set to keep.
+
+    D2/y is empty, and the current report does not ask for it, because the kept
+    override proposal would fill it.
+    """
+    raw_logs = _moved_scans_case(
+        tmp_path, ("06:01", "a", None), ("06:31", "bad", "y")
+    )
+    first = _undecided(raw_logs)
+    decisions = first.copy()
+    _decide(decisions, *_SECOND_REGISTRATION)
+    current = _undecided_issues(raw_logs, decisions)
+    _decide(current, *_SECOND_REGISTRATION)
+    _decide(current, "expected_sample_not_in_active_metadata", "keep")
+    return raw_logs, _lost_row(
+        current,
+        "missing_scheduled_sample_event",
+        "accept" if value == "accept" else "change",
+        "" if value == "accept" else value,
+        sample_id=sample_id,
+    )
+
+
+def _undecided_issues(raw_logs, decisions):
+    """Return the report created with ``decisions``, without any decision."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True, issue_decisions=decisions
+        )
+    issues = report["issues"].reset_index()
+    issues["user_decision"] = ""
+    return issues
+
+
+@pytest.mark.parametrize("value", ["use_default", "use_manual_diary_sampling_time"])
+def test_lost_sampling_time_is_reported(tmp_path, value):
+    raw_logs, decisions = _lost_sampling_case(tmp_path, value)
+    diary = _sampling_diary("06:01", "06:30")
+
+    result = _assert_not_applied(
+        raw_logs,
+        decisions,
+        rf"Submitted 'change' \('{value}'\).*sample_id='y'.*not part of the current",
+        diary=diary,
+    )
+
+    assert pd.isna(result.at["01", ("D2", "y", "sampling_time")])
+    _, issues, _ = _convert_awakening(raw_logs, decisions, "warn", diary)
+    assert "earlier" not in set(issues["issue_id"])
+
+
+@pytest.mark.parametrize("time", ["06:01", "06:05"])
+def test_lost_sampling_time_of_a_filled_sample(tmp_path, time):
+    raw_logs, decisions = _lost_sampling_case(
+        tmp_path, "use_manual_diary_sampling_time", sample_id="x"
+    )
+    decisions.loc[decisions["code"].eq("missing_scheduled_sample_event"), [
+        "sample_position"
+    ]] = 1
+    diary = _sampling_diary(time)
+
+    if time == "06:01":  # The sample already holds the requested time.
+        _assert_quiet(raw_logs, decisions, diary)
+    else:
+        _assert_not_applied(
+            raw_logs,
+            decisions,
+            "already has the sampling time 2025-06-16 06:01",
+            diary=diary,
+        )
+
+
+@pytest.mark.parametrize("current", ["keep", "drop_sample"])
+def test_lost_sampling_time_replaced_on_the_current_issue_is_quiet(tmp_path, current):
+    raw_logs = _moved_scans_case(tmp_path, ("06:01", "a", None))
+    decisions = _undecided(raw_logs)
+    _decide(decisions, *_SECOND_REGISTRATION)
+    decisions = _undecided_issues(raw_logs, decisions)
+    _decide(decisions, *_SECOND_REGISTRATION)
+    _decide(decisions, "missing_scheduled_sample_event", current, sample_id="y")
+    decisions = _lost_row(
+        decisions,
+        "missing_scheduled_sample_event",
+        "change",
+        "use_default",
+        sample_id="y",
+    )
+
+    _assert_quiet(raw_logs, decisions)
+
+
+@pytest.mark.parametrize("drop", ["drop_day", "drop_participant"])
+def test_lost_decision_covered_by_a_drop_is_quiet(tmp_path, drop):
+    raw_logs, decisions = _lost_sampling_case(tmp_path, "use_default")
+    _decide(decisions, "expected_sample_not_in_active_metadata", drop)
+
+    _assert_quiet(raw_logs, decisions)
+
+
+@pytest.mark.parametrize("diary_time", ["06:30", None])
+def test_lost_accepted_diary_sampling_time(tmp_path, diary_time):
+    raw_logs, decisions = _lost_sampling_case(tmp_path, "accept")
+    diary = _sampling_diary("06:01", diary_time)
+
+    if diary_time is None:  # There is no diary value to lose.
+        _assert_quiet(raw_logs, decisions, diary)
+    else:
+        _assert_not_applied(
+            raw_logs, decisions, "accepted proposal is not applied", diary=diary
+        )
+
+
+def test_lost_accepted_diary_sampling_time_of_a_filled_sample_is_quiet(tmp_path):
+    raw_logs, decisions = _lost_sampling_case(tmp_path, "accept", sample_id="x")
+
+    _assert_quiet(raw_logs, decisions, _sampling_diary("06:05", "06:30"))
+
+
+def _date_mapping_case(tmp_path, mapping, second_day=("a", "b")):
+    raw_logs = _reregistration_case(tmp_path, second_day=second_day)
+    first = _undecided(raw_logs)
+    _decide(first, "multiple_collection_dates", "change", mapping)
+    decisions = _undecided(raw_logs)
+    _decide(decisions, *_SECOND_REGISTRATION)
+    decisions = _undecided_issues(raw_logs, decisions)
+    _decide(decisions, *_SECOND_REGISTRATION)
+    lost = first.loc[first["code"].eq("multiple_collection_dates")]
+    return raw_logs, pd.concat([decisions, lost], ignore_index=True)
+
+
+@pytest.mark.parametrize(
+    "value", [_DATE_MAPPING, "use_earliest_collection_date"], ids=["map", "earliest"]
+)
+def test_lost_date_decision_that_is_in_place_is_quiet(tmp_path, value):
+    # The re-registration moves 06-16 to D2 and leaves 06-15 on D1.
+    _assert_quiet(*_date_mapping_case(tmp_path, value))
+
+
+@pytest.mark.parametrize(
+    "value",
+    ['{"2025-06-15":"D2","2025-06-16":"D1"}', "use_latest_collection_date"],
+    ids=["map", "latest"],
+)
+def test_lost_date_decision_is_reported(tmp_path, value):
+    raw_logs, decisions = _date_mapping_case(tmp_path, value)
+
+    result = _assert_not_applied(
+        raw_logs, decisions, "code='multiple_collection_dates'.*not part"
+    )
+
+    assert result.at["01", ("D1", "day", "date")].day == 15
+
+
+def _lost_override_case(tmp_path, target):
+    # "x" is unknown in registration A and valid in registration B.
+    raw_logs = _moved_scans_case(tmp_path, ("06:01", "x", None), ("06:31", "b", None))
+    first = _undecided(raw_logs)
+    _decide(
+        first,
+        "expected_sample_not_in_active_metadata",
+        "override_expected_sample",
+        target,
+    )
+    decisions = _undecided(raw_logs)
+    _decide(decisions, *_SECOND_REGISTRATION)
+    decisions = _undecided_issues(raw_logs, decisions)
+    _decide(decisions, *_SECOND_REGISTRATION)
+    lost = first.loc[first["user_decision"].ne("")]
+    return raw_logs, pd.concat([decisions, lost], ignore_index=True)
+
+
+def test_lost_sample_override_is_reported(tmp_path):
+    raw_logs, decisions = _lost_override_case(tmp_path, "a")
+
+    _assert_not_applied(
+        raw_logs, decisions, r"Submitted 'override_expected_sample' \('a'\)"
+    )
+
+
+def test_lost_sample_override_that_is_in_place_is_quiet(tmp_path):
+    _assert_quiet(*_lost_override_case(tmp_path, "x"))
+
+
+def test_lost_sample_override_replaced_on_the_current_issue_is_quiet(tmp_path):
+    raw_logs = _moved_scans_case(tmp_path, ("06:01", "bad", None))
+    first = _undecided(raw_logs)
+    _decide(
+        first,
+        "expected_sample_not_in_active_metadata",
+        "override_expected_sample",
+        "a",
+    )
+    decisions = _undecided(raw_logs)
+    _decide(decisions, *_SECOND_REGISTRATION)
+    decisions = _undecided_issues(raw_logs, decisions)
+    _decide(decisions, *_SECOND_REGISTRATION)
+    _decide(decisions, "expected_sample_not_in_active_metadata", "keep")
+    for sample_id in ["x", "y"]:
+        _decide(
+            decisions, "missing_scheduled_sample_event", "keep", sample_id=sample_id
+        )
+    lost = first.loc[first["user_decision"].ne("")]
+
+    _assert_quiet(raw_logs, pd.concat([decisions, lost], ignore_index=True))
+
+
+@pytest.mark.parametrize("day", ["D1", "D2"])
+def test_lost_sorting_of_scans_is_reported_unless_they_are_in_order(tmp_path, day):
+    raw_logs, decisions = _lost_sampling_case(tmp_path, "use_default")
+    decisions = decisions.loc[~decisions["issue_id"].str.startswith("earlier")]
+    decisions = _lost_row(
+        decisions,
+        "non_increasing_sampling_times",
+        "change",
+        "sort_samples_by_time",
+        day=day,
+    )
+
+    if day == "D1":  # Both samples of D1 are in order.
+        _assert_quiet(raw_logs, decisions)
+    else:
+        _assert_not_applied(raw_logs, decisions, "non_increasing_sampling_times")
+
+
+@pytest.mark.parametrize(
+    "code", ["duplicate_scheduled_sample_events", "multiple_collection_dates"]
+)
+def test_decision_without_an_effect_on_its_issue_is_reported(tmp_path, code):
+    # The fallback for codes that no conversion step applies a decision to.
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event("2025-06-15 05:55", ["a", "b"]),
+            _scan_event("2025-06-15 06:00", "a"),
+            _scan_event("2025-06-15 06:10", "a"),
+            _scan_event("2025-06-16 06:30", "b"),
+        ],
+    )
+    decisions = _undecided(raw_logs)
+    _decide(decisions, "duplicate_scheduled_sample_events", "keep")
+    _decide(decisions, "multiple_collection_dates", "keep")
+    _decide(decisions, code, "override_expected_sample", "b")
+
+    _assert_not_applied(raw_logs, decisions, "has no effect on this issue")
+
+    _, issues, _ = _convert_awakening(raw_logs, decisions, "warn")
+    status = issues.set_index("code").at[code, "resolution_status"]
+    assert status == "unresolved"

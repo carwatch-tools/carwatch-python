@@ -53,7 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `editor.decisions` then failed on a decision that could not be cleared. Such a
   decision now stays in the grid as unresolved with its reason, until it is
   changed, cleared, or replaced. After a rejected awakening time, the current
-  awakening issue of the day has no prefilled `accept`.
+  awakening issue of the day has no prefilled `accept`. A diary decision entered
+  with `change` that the diary has no usable value for is no longer reset; it
+  stays in the same way.
 - The interactive conversion-issue editor no longer always shows **Leave
   unresolved** in the decision dropdown, which resolves the known limitation
   listed under 1.0.1. It now shows the stored decision, and choosing **Leave

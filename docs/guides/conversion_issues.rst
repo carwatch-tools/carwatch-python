@@ -116,15 +116,17 @@ For spreadsheet review, write and reload the issue table:
 
 For notebook review, use the optional editor. **Refresh remaining issues**
 applies current decisions in warning mode, hides resolved or superseded rows,
-and exposes any remaining downstream issue. A diary-backed decision that
+and exposes any remaining downstream issue. A diary-backed ``accept`` that
 cannot be applied is reset to **Leave unresolved** and remains visible for
 manual correction; other successfully applied decisions are still hidden. A
-drop, awakening time, or sampling-time patch that was not applied also stays in
-the grid as unresolved, and the status names the reason. Choose **Leave
-unresolved** to clear it, or change the decision, and refresh again. After a
-rejected awakening time, the current awakening issue of that day is shown as
-**Leave unresolved** instead of with a prefilled ``accept``, so that only a
-decision you make there replaces your time. The final conversion is always a separate strict call using ``editor.decisions``.
+drop, awakening time, or sampling-time patch that was not applied stays in the
+grid as unresolved, and the status names the reason. So does a diary decision
+that you entered with ``change`` if the diary has no usable value for it. Choose
+**Leave unresolved** to clear such a row, or change the decision, and refresh
+again. After a rejected awakening time, the current awakening issue of that day
+is shown as **Leave unresolved** instead of with a prefilled ``accept``, so that
+only a decision you make there replaces your time. The final conversion is
+always a separate strict call using ``editor.decisions``.
 
 .. figure:: ../images/conversion_issue_editor.png
     :alt: Interactive conversion-issue editor with an issue grid and decision panel

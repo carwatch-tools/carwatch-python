@@ -1,4 +1,5 @@
 import json
+import pickle
 import re
 import warnings
 import zipfile
@@ -8,7 +9,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 import carwatch as cw
-from carwatch._conversion_report import ConversionReport
+from carwatch._conversion_report import ConversionReport, _RejectedDecisionWarning
 from carwatch.exceptions import LogParseError, SchemaError
 
 
@@ -4419,6 +4420,43 @@ def test_lost_awakening_time_sees_scans_of_days_without_a_date(tmp_path):
     assert _awakening(result, "D4") == (None, None, None)
 
 
+def test_same_lost_time_is_applied_to_two_empty_days(tmp_path):
+    # Both were entered explicitly, and neither day has a date to contradict.
+    # Each registration has a third day without any data: D3 and D6.
+    metadata = {"study_days": 3, "study_name": "A"}
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event("2025-06-15 05:55", ["a"], **metadata),
+            _scan_event("2025-06-15 06:00", "a", day_expected=1),
+            _metadata_event("2025-06-16 05:55", ["a"], **metadata),
+            _metadata_event(
+                "2025-06-18 05:55", ["x"], study_days=3, study_name="B"
+            ),
+        ],
+    )
+    decisions = _undecided(raw_logs)
+    _decide(decisions, "possible_reregistration", "change", '{"registration": 2}')
+    # Rows of an earlier report, whose issue IDs have changed since.
+    for number, day in enumerate(["D3", "D6"]):
+        decisions = _with_row(
+            decisions,
+            issue_id=f"000000000000000{number}-1",
+            participant="01",
+            code="missing_awakening_time",
+            day=day,
+            sample_id=pd.NA,
+            user_decision="change",
+            user_decision_value="2025-06-20 05:50",
+        )
+
+    result, _, messages = _convert_awakening(raw_logs, decisions, "warn")
+
+    assert not [message for message in messages if "not applied" in message]
+    for day in ["D3", "D6"]:
+        assert _awakening(result, day)[1] == "2025-06-20 05:50"
+
+
 @pytest.mark.parametrize(
     "diary", [None, _awakening_diary("2025-06-16 05:45", day="D1")]
 )
@@ -4460,3 +4498,15 @@ def test_pending_awakening_time_of_a_dropped_day_is_superseded(tmp_path):
     assert result.loc["01", "D1"].isna().all()
     issue = issues.loc[issues["code"].eq("missing_awakening_time")].iloc[0]
     assert issue["resolution_status"] == "superseded"
+
+
+def test_rejected_decision_warning_survives_pickling():
+    warning = _RejectedDecisionWarning("not applied", ["id-1"], "reason")
+
+    copy = pickle.loads(pickle.dumps(warning))
+
+    assert (str(copy), copy.issue_ids, copy.reason) == (
+        "not applied",
+        ["id-1"],
+        "reason",
+    )

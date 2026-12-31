@@ -1543,7 +1543,7 @@ def test_editor_does_not_prefill_the_issue_replacing_a_rejected_time(
     assert time.strftime("%H:%M") == expected
 
 
-def test_editor_keeps_a_sampling_time_patch_that_was_not_applied(tmp_path):
+def _one_missing_sample(tmp_path, *, awakening=False):
     path = tmp_path / "carwatch_demo_01_20250616.csv"
     path.write_text(
         _log_line(
@@ -1557,7 +1557,18 @@ def test_editor_keeps_a_sampling_time_patch_that_was_not_applied(tmp_path):
             {"sample_expected": "a", "sample_scanned": "a"},
         )
     )
-    raw_logs = cw.io.load_raw_logs([path])
+    if awakening:
+        with path.open("a") as file:
+            file.write(
+                _log_line(
+                    _epoch_ms("2025-06-16 05:50"), "spontaneous_awakening", {}
+                )
+            )
+    return cw.io.load_raw_logs([path])
+
+
+def test_editor_keeps_a_sampling_time_patch_that_was_not_applied(tmp_path):
+    raw_logs = _one_missing_sample(tmp_path)
     patch = ("missing_scheduled_sample_event", "D1", "b", "change", "use_default")
     editor, ids = _editor_with_decisions(
         tmp_path, raw_logs, [patch], None, from_csv=False
@@ -1569,3 +1580,84 @@ def test_editor_keeps_a_sampling_time_patch_that_was_not_applied(tmp_path):
     assert rows.loc[ids[0], "resolution_status"] == "unresolved"
     assert rows.loc[ids[0], "user_decision_value"] == "use_default"
     assert "without an awakening time" in editor._status.value
+
+
+def _unusable_diaries():
+    diary = _awakening_diary("2025-06-16 05:45")
+    return {
+        "no-diary": None,
+        "no-row": _awakening_diary("2025-06-15 05:45", day="D1"),
+        "empty-cell": diary.assign(awakening_time=pd.NaT),
+    }
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize(
+    "choice",
+    [("change", _DIARY_AWAKENING), ("accept", "")],
+    ids=["change", "accept"],
+)
+@pytest.mark.parametrize("diary_name", sorted(_unusable_diaries()))
+def test_editor_keeps_a_rejected_row_switched_to_an_unusable_diary_time(
+    tmp_path, diary_name, choice, from_csv
+):
+    diary = _unusable_diaries()[diary_name]
+    raw_logs = _reregistration_case(tmp_path)
+    old = ("missing_awakening_time", "D2", None, "change", "2025-06-17 05:50")
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], diary, from_csv=from_csv
+    )
+    editor._refresh_button.click()
+    assert "does not match" in editor._status.value
+
+    _decide_in_widget(editor, ids[1], *choice)
+    assert "does not match" not in editor._status.value
+
+    for _ in range(2):
+        editor._refresh_button.click()
+        rows = editor.grid.data.set_index("issue_id")
+        assert rows.at[ids[1], "resolution_status"] == "unresolved"
+        assert tuple(rows.loc[ids[1], ["user_decision", "user_decision_value"]]) == (
+            choice
+        )
+        assert "Not applied: " in editor._status.value
+        assert "awakening_time" in editor._status.value
+
+    _decide_in_widget(editor, ids[1], "")
+    editor._refresh_button.click()
+
+    assert editor.grid.data.empty
+    result = _strict(raw_logs, editor, diary)
+    assert pd.isna(result.at["01", ("D2", "day", "awakening_time")])
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize("diary_name", sorted(_unusable_diaries()))
+def test_editor_keeps_an_entered_diary_sampling_time_without_a_value(
+    tmp_path, diary_name, from_csv
+):
+    diary = _unusable_diaries()[diary_name]
+    raw_logs = _one_missing_sample(tmp_path, awakening=True)
+    patch = (
+        "missing_scheduled_sample_event",
+        "D1",
+        "b",
+        "change",
+        "use_manual_diary_sampling_time",
+    )
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [patch], diary, from_csv=from_csv
+    )
+
+    for _ in range(2):
+        editor._refresh_button.click()
+        rows = editor.grid.data.set_index("issue_id")
+        assert rows.at[ids[0], "user_decision_value"] == patch[4]
+        assert "Not applied: " in editor._status.value
+        assert "sampling_time_2" in editor._status.value
+
+    _decide_in_widget(editor, ids[0], "keep")
+    editor._refresh_button.click()
+
+    assert "Not applied" not in editor._status.value
+    _strict(raw_logs, editor, diary)

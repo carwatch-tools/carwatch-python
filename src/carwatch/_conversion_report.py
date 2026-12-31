@@ -6,7 +6,7 @@ import hashlib
 import json
 import warnings
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
@@ -84,7 +84,8 @@ class _RejectedDecisionWarning(UserWarning):
     It carries the issue IDs, so that the issue editor can show these rows.
     """
 
-    def __init__(self, message: str, issue_ids: list[str], reason: str):
+    # The defaults let pickle rebuild the warning from its message.
+    def __init__(self, message: str, issue_ids: Sequence[str] = (), reason: str = ""):
         super().__init__(message)
         self.issue_ids = [str(issue_id) for issue_id in issue_ids]
         self.reason = reason

@@ -85,6 +85,8 @@ class ConversionIssueEditor:
     # and those reported before that it no longer reports.
     _rejected: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _settled: list[str] = field(default_factory=list, init=False, repr=False)
+    # Rows edited since the last refresh; their note there is outdated.
+    _edited: set[str] = field(default_factory=set, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._widgets = _widget_dependencies()
@@ -164,12 +166,28 @@ class ConversionIssueEditor:
             refreshed = report["issues"]
             break
 
-        updated_history = _clear_decisions(self._history, deferred_errors)
+        # A diary decision that was entered, or already reported, is not reset
+        # without notice: it was only left out of this conversion.
+        entered = self._history.loc[
+            self._history["user_decision"].eq("change")
+            | self._history["issue_id"].isin(self._rejected),
+            "issue_id",
+        ]
+        kept = {
+            key: str(error)
+            for key, error in deferred_errors.items()
+            if key in set(entered)
+        }
+        rejected.update(kept)
+        updated_history = _clear_decisions(
+            self._history, deferred_errors.keys() - kept.keys()
+        )
         refreshed = _preserve_unresolved_decisions(updated_history, refreshed)
         refreshed = _withdraw_prefilled_accepts(updated_history, refreshed, rejected)
         self._history = _merge_history(updated_history, refreshed)
         self._settled = [key for key in self._rejected if key not in rejected]
         self._rejected = rejected
+        self._edited = set()
         self._visible_issues = _unresolved_issues(refreshed)
         if rejected:
             rows = self._history["issue_id"].isin(rejected)
@@ -382,6 +400,11 @@ class ConversionIssueEditor:
     def _set_decision(self, issue_id: str, decision: str, value: str) -> None:
         if decision not in _VALUE_DECISIONS:
             value = ""
+        row = _issue_row(self._history, issue_id)
+        changed = (_text(row["user_decision"]), _text(row["user_decision_value"])) != (
+            decision,
+            value,
+        )
         for frame in (self._history, self._visible_issues):
             mask = frame["issue_id"].eq(issue_id)
             if mask.any():
@@ -395,6 +418,10 @@ class ConversionIssueEditor:
             self._grid.set_cell_value_by_index("user_decision_value", row_index, value)
         if issue_id == self._selected_issue_id:
             self._update_value_hint()
+        if changed and issue_id in {*self._rejected, *self._settled}:
+            self._edited.add(issue_id)
+            if not self._awaiting_values:
+                self._update_status()
         if self._awaiting_values and _rows_missing_value(self._history).empty:
             self._awaiting_values = False
             self._update_status()
@@ -420,12 +447,15 @@ class ConversionIssueEditor:
         rows = rows.loc[rows["user_decision"].fillna("").ne("")]
         for _, row in rows.iterrows():
             issue_id = str(row["issue_id"])
+            if issue_id in self._edited:
+                continue
             if issue_id in self._rejected:
                 note = f"Not applied: {self._rejected[issue_id]}"
             elif issue_id in self._settled:
                 note = (
-                    "No longer reported as not applied; it now takes effect or "
-                    "another decision replaces it"
+                    "No longer reported as not applied: it was applied now, or "
+                    "another decision replaced or dropped it. Check this day in "
+                    "the result"
                 )
             else:
                 continue

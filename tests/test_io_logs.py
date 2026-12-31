@@ -5263,7 +5263,7 @@ def test_drop_covers_a_current_override_that_a_mapping_moves(tmp_path, drop):
     _not_reported(raw_logs, pd.concat([current, new], ignore_index=True))
 
 
-def _moved_day_case(tmp_path, samples, first_scan, *scans):
+def _moved_day_case(tmp_path, samples, first_scan, *scans, later=()):
     """Return raw logs whose scans of 06-16 move from D1 to D2 with the change."""
     raw_logs = _raw_logs(
         tmp_path,
@@ -5279,6 +5279,7 @@ def _moved_day_case(tmp_path, samples, first_scan, *scans):
                 [f"new{position}" for position in range(len(samples))],
                 study_name="B",
             ),
+            *later,
         ],
     )
     first = _undecided(raw_logs)
@@ -5333,8 +5334,17 @@ def test_drops_cover_a_lost_date_mapping_where_its_dates_are(tmp_path, dropped, 
         _reported(raw_logs, decisions, r"Submitted 'change'")
 
 
+@pytest.mark.parametrize(
+    "repeated_hour",
+    [None, "2025-10-26 02:30+02:00", "2025-10-26 02:30+01:00"],
+    ids=["no-other-scan", "summer-time", "winter-time"],
+)
 @pytest.mark.parametrize("day", ["D1", "D2"])
-def test_drop_covers_a_lost_sorting_on_the_day_of_its_scans(tmp_path, day):
+def test_drop_covers_a_lost_sorting_on_the_day_of_its_scans(
+    tmp_path, day, repeated_hour
+):
+    # An excluded scan in the repeated autumn hour of the same file is unrelated.
+    later = [_scan_event(repeated_hour, "bad")] if repeated_hour else []
     raw_logs, first, current = _moved_day_case(
         tmp_path,
         ["a", "b", "c"],
@@ -5342,6 +5352,7 @@ def test_drop_covers_a_lost_sorting_on_the_day_of_its_scans(tmp_path, day):
         _scan_event("2025-06-15 05:50", "c", barcode="C"),
         _scan_event("2025-06-16 06:00", "b", barcode="B"),
         _scan_event("2025-06-16 06:30", "a", barcode="A"),
+        later=later,
     )
     # The report asks for the sorting once the dates of D1 are split up.
     chosen = first.copy()
@@ -5359,6 +5370,65 @@ def test_drop_covers_a_lost_sorting_on_the_day_of_its_scans(tmp_path, day):
         _not_reported(raw_logs, decisions)
     else:
         _reported(raw_logs, decisions, r"Submitted 'change'")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "quiet"),
+    [
+        ("drop_day", "drop_day", True),
+        ("drop_sample", "drop_sample", True),
+        ("drop_sample", "accept", False),
+        ("accept", "drop_sample", False),
+        ("keep", "keep", False),
+    ],
+)
+def test_drops_of_samples_cover_a_lost_sorting(tmp_path, first, second, quiet):
+    raw_logs, _, current = _moved_day_case(
+        tmp_path,
+        ["a", "b"],
+        _scan_event("2025-06-15 06:00", "b", barcode="B1"),
+        _scan_event("2025-06-15 06:10", "b", barcode="B2"),
+        _scan_event("2025-06-15 06:30", "a", barcode="A1"),
+        _scan_event("2025-06-15 06:40", "a", barcode="A2"),
+    )
+    duplicates = "duplicate_scheduled_sample_events"
+    chosen = _undecided(raw_logs)
+    _decide(chosen, duplicates, "accept")
+    _decide(chosen, *_SECOND_REGISTRATION)
+    previous = _undecided_issues(raw_logs, chosen)
+    old = previous.loc[previous["code"].eq("non_increasing_sampling_times")].copy()
+    assert old["day"].tolist() == ["D1"]
+    old["user_decision"] = "change"
+    old["user_decision_value"] = "sort_samples_by_time"
+    for sample_id, action in [("a", first), ("b", second)]:
+        _decide(current, duplicates, action, day="D1", sample_id=sample_id)
+    decisions = pd.concat([current, old], ignore_index=True)
+
+    if quiet:
+        _not_reported(raw_logs, decisions)
+    else:
+        _reported(raw_logs, decisions, r"Submitted 'change'")
+
+
+@pytest.mark.parametrize("target", ['["D2"]', '{"day":"D2"}'], ids=["list", "object"])
+@pytest.mark.parametrize("dropped", [[], ["D1", "D2"]], ids=["kept", "dropped"])
+def test_lost_date_mapping_with_a_target_that_is_no_day(tmp_path, target, dropped):
+    raw_logs, first, current = _moved_day_case(
+        tmp_path,
+        ["a", "b"],
+        _scan_event("2025-06-15 06:00", "a"),
+        _scan_event("2025-06-16 06:00", "a"),
+    )
+    old = first.loc[first["code"].eq("multiple_collection_dates")].copy()
+    old["user_decision"] = "change"
+    old["user_decision_value"] = f'{{"2025-06-15":"D1","2025-06-16":{target}}}'
+    _drop_days(current, dropped)
+
+    _reported(
+        raw_logs,
+        pd.concat([current, old], ignore_index=True),
+        r"Submitted 'change'",
+    )
 
 
 @pytest.mark.parametrize("overrides", [1, 2])

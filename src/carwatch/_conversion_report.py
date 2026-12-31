@@ -172,6 +172,8 @@ class ConversionReport:
     # Per submitted override: the event of its scan and the sample that the scan
     # had before unresolved scans were left out.
     override_scans: dict[str, tuple[object, str]] = field(default_factory=dict)
+    # Per scan event, including those left out: the sample that it has now.
+    scan_samples: dict[object, str] = field(default_factory=dict)
 
     @classmethod
     def from_raw_logs(

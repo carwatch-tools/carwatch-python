@@ -88,8 +88,9 @@ It stays quiet if nothing that you entered is lost:
 
 * the decision is ``keep`` or empty,
 * an applied drop covers its participant, day, or sample. For a sample
-  override, a date mapping, or a sorting, the day is the one its scans are on
-  now, which need not be the day of the old row,
+  override, a date mapping, or a sorting, what counts is where its scans are
+  now, which need not be the day or sample of the old row. A date mapping needs
+  dropped days. A sorting needs a day or sample drop for each of its scans,
 * you sort the samples of a day by time and the sorting moves a scan that your
   override assigned: the sorting replaces that assignment. The override has to
   be in effect before the sorting, and the scan stays in the results on that

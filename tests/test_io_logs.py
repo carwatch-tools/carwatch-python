@@ -3732,12 +3732,8 @@ def _with_lost_drop_day(decisions, day):
     )
 
 
-@pytest.mark.parametrize(
-    ("day", "moved"), [("D1", False), ("D2", True), ("D3", False), ("D4", True)]
-)
-def test_reregistration_move_of_scans_protects_source_and_target_days(
-    tmp_path, day, moved
-):
+@pytest.mark.parametrize("day", ["D1", "D2", "D3", "D4"])
+def test_reregistration_move_protects_all_days_of_both_registrations(tmp_path, day):
     first = ["a", "b"]
     raw_logs = _raw_logs(
         tmp_path,
@@ -3755,42 +3751,79 @@ def test_reregistration_move_of_scans_protects_source_and_target_days(
     decisions = _undecided(raw_logs)
     _decide(decisions, "possible_reregistration", "change", '{"registration": 2}')
 
+    # Also D1, which the move leaves unchanged, is treated as affected.
     result, rejected = _convert(raw_logs, _with_lost_drop_day(decisions, day))
 
-    assert bool(rejected) is moved
-    kept = {"D1/a": "101", "D2/a": "201", "D4/y": "202"}
-    if not moved:
-        kept = {key: value for key, value in kept.items() if not key.startswith(day)}
-    assert _barcodes(result) == kept
+    assert _barcodes(result) == {"D1/a": "101", "D2/a": "201", "D4/y": "202"}
+    assert len(rejected) == 1
+    assert f"day='{day}'" in rejected[0]
 
 
-@pytest.mark.parametrize(
-    ("day", "moved"), [("D1", False), ("D2", True), ("D3", True), ("D4", False)]
-)
-def test_reregistration_move_of_awakenings_protects_days_using_them(
-    tmp_path, day, moved
-):
+def _awakening_on_d4(result):
+    return result.loc["01", ("D4", "day", "awakening_time")]
+
+
+def test_lost_drop_day_keeps_an_awakening_gained_through_a_reregistration(tmp_path):
     first = ["a", "b"]
+    second = ["x", "y"]
     raw_logs = _raw_logs(
         tmp_path,
         [
-            _metadata_event("2025-06-15 05:55", first, study_days=2, study_name="s1"),
-            _awakening_event("2025-06-15 05:59"),
-            _scan_event("2025-06-15 06:00", "a", day_expected=1),
-            _metadata_event("2025-06-16 05:50", first, study_days=2, study_name="s1"),
-            _awakening_event("2025-06-16 06:00"),
-            _metadata_event(
-                "2025-06-20 05:55", ["x", "y"], study_days=2, study_name="s2"
-            ),
+            _metadata_event("2025-06-15 05:55", first, study_days=2, study_name="A"),
+            _awakening_event("2025-06-15 05:56"),
+            _scan_event("2025-06-15 06:00", "a"),
+            _metadata_event("2025-06-16 05:50", first, study_days=2, study_name="A"),
+            _awakening_event("2025-06-16 05:56"),
+            _scan_event("2025-06-16 06:00", "a"),
+            _metadata_event("2025-06-20 05:50", second, study_days=2, study_name="B"),
+            _awakening_event("2025-06-20 05:55"),
+            _scan_event("2025-06-20 06:00", "bad", day_expected=2),
         ],
     )
     decisions = _undecided(raw_logs)
     _decide(decisions, "possible_reregistration", "change", '{"registration": 2}')
+    _decide(decisions, "missing_awakening_time", "drop_day", day="D4")
 
-    result, rejected = _convert(raw_logs, _with_lost_drop_day(decisions, day))
+    result, rejected = _convert(raw_logs, decisions)
 
-    assert bool(rejected) is moved
-    assert result.loc["01", day].isna().all() is not moved
+    assert _awakening_on_d4(result) == pd.Timestamp(
+        "2025-06-20 05:55", tz="Europe/Berlin"
+    )
+    assert len(rejected) == 1
+
+
+def test_lost_drop_day_keeps_an_awakening_gained_through_a_date_mapping(tmp_path):
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event(
+                "2025-06-15 05:55", ["a", "b"], study_days=2, study_name="A"
+            ),
+            _awakening_event("2025-06-15 05:56"),
+            _scan_event("2025-06-15 06:00", "a"),
+            _awakening_event("2025-06-16 05:56"),
+            _scan_event("2025-06-16 06:00", "a"),
+            _metadata_event(
+                "2025-06-20 05:50", ["x", "y"], study_days=2, study_name="B"
+            ),
+            _awakening_event("2025-06-20 05:55"),
+        ],
+    )
+    decisions = _undecided(raw_logs)
+    _decide(
+        decisions,
+        "multiple_collection_dates",
+        "change",
+        '{"2025-06-15":"D1","2025-06-16":"D3"}',
+    )
+    _decide(decisions, "missing_awakening_time", "drop_day", day="D4")
+
+    result, rejected = _convert(raw_logs, decisions)
+
+    assert _awakening_on_d4(result) == pd.Timestamp(
+        "2025-06-20 05:55", tz="Europe/Berlin"
+    )
+    assert len(rejected) == 1
 
 
 def test_accepted_drop_day_proposal_ends_with_its_anomaly(tmp_path):

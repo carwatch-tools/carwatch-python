@@ -440,7 +440,6 @@ def _apply_registration_overrides(
     starts = events.index[events["_registration_override_start"].astype(bool)]
     if starts.empty:
         return
-    original_configs = events["_config"].copy()
     next_observed_registration = max(
         record.observed_registration for record in registrations
     )
@@ -527,6 +526,19 @@ def _apply_registration_overrides(
             events.at[event_index, "_config"] = target_config
             events.at[event_index, "_registration_unresolved"] = False
 
+        if report is not None:
+            # Scans and awakenings decide which awakening each day shows, so
+            # every day of both registrations can change.
+            moved_registrations = {
+                protocol.index(source_config) + 1,
+                target_registration,
+            }
+            report.moved_days |= {
+                (participant, day)
+                for (registration, _), day in _canonical_days(protocol).items()
+                if registration in moved_registrations
+            }
+
         next_observed_registration += 1
         events.loc[segment_indices, "_observed_registration"] = (
             next_observed_registration
@@ -542,72 +554,6 @@ def _apply_registration_overrides(
                 possible_reregistration=True,
             )
         )
-    if report is not None:
-        report.moved_days |= _days_with_moved_data(events, original_configs, protocol)
-
-
-def _days_with_moved_data(
-    events: pd.DataFrame,
-    original_configs: pd.Series,
-    protocol: tuple[RegistrationConfig, ...],
-) -> set[tuple[str, str]]:
-    """Return participant days that lost or received data through overrides.
-
-    A day holds its scans and the first awakening of its collection date. A day
-    without scans takes the awakening of the n-th awakening date of its
-    registration.
-    """
-    slot_by_config = {config: slot for slot, config in enumerate(protocol, start=1)}
-    days = _canonical_days(protocol)
-    before = original_configs.map(slot_by_config)
-    after = events["_config"].map(slot_by_config)
-    moved = events["_config"].ne(original_configs) & original_configs.notna()
-    moved_days = set()
-    for participant in events.loc[moved, "participant"].astype(str).unique():
-        own = events["participant"].astype(str).eq(participant)
-        scan_dates: dict[tuple[int, int], set] = defaultdict(set)
-        for index, event in events.loc[
-            own & events["action"].eq("barcode_scanned")
-        ].iterrows():
-            try:
-                registration_day = _payload_day(
-                    event["payload"], "day_expected", default=1
-                )
-            except SchemaError:
-                continue
-            for slots in (before, after):
-                key = (slots[index], registration_day)
-                if key not in days:
-                    continue
-                scan_dates[key].add(event["timestamp"].normalize())
-                if moved[index]:
-                    moved_days.add((participant, days[key]))
-
-        awakenings = events.loc[
-            own & events["action"].isin(["spontaneous_awakening", "alarm_stop"])
-        ].sort_values("timestamp", kind="stable")
-        dates = awakenings["timestamp"].dt.normalize()
-        touched = set(before[own & moved]) | set(after[own & moved])
-        for (registration, registration_day), day in days.items():
-            if registration not in touched:
-                continue
-            held = []
-            for slots in (before, after):
-                of_registration = dates[slots[dates.index].eq(registration)]
-                wanted = scan_dates.get((registration, registration_day))
-                if not wanted:
-                    ordered = of_registration.unique()
-                    wanted = set(ordered[registration_day - 1 : registration_day])
-                held.append(
-                    {
-                        date: of_registration.index[of_registration.eq(date)][0]
-                        for date in wanted
-                        if of_registration.eq(date).any()
-                    }
-                )
-            if held[0] != held[1]:
-                moved_days.add((participant, day))
-    return moved_days
 
 
 def _payload_sample(payload: Mapping, key: str) -> str | None:

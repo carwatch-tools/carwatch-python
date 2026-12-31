@@ -438,13 +438,14 @@ def convert_raw_logs_to_study_manager_summary(
     carries a drop, so that its ``issue_id`` is not reproduced. The drop is
     then applied from the ``participant``, ``day``, and ``sample_id`` of the
     submitted row, so keep these columns unchanged. Such a drop is not applied
-    if its participant, day, or sample is not part of the results, if a
-    re-registration or collection-date decision moved data into or out of the
-    day, or, for ``drop_sample``, if the sample holds a scan that another
-    decision assigned to it. ``drop_participant`` on a cohort-wide issue is never applied. In
-    these cases ``errors="raise"`` raises, and ``errors="warn"`` warns and
-    keeps the data. If no suitable issue is left to carry the drop, remove the
-    data from the results after conversion.
+    if its participant, day, or sample is not part of the results, if the day
+    belongs to a registration that a re-registration or collection-date
+    decision moved data into or out of (this covers all days of that
+    registration), or, for ``drop_sample``, if the sample holds a scan that
+    another decision assigned to it. ``drop_participant`` on a cohort-wide
+    issue is never applied. In these cases ``errors="raise"`` raises, and
+    ``errors="warn"`` warns and keeps the data. If no suitable issue is left to
+    carry the drop, remove the data from the results after conversion.
 
     An accepted ``drop_day`` proposal is not a ``drop_day`` decision: if
     another correction removes the anomaly, the day is kept.
@@ -1592,9 +1593,12 @@ def _apply_collection_date_mapping(
 ) -> set[tuple[str, str]]:
     """Move scans and events to their mapped days.
 
-    Returns the participant days that lost or received data.
+    Returns the participant days whose data can differ afterwards: if anything
+    moves, every day of all source and target registrations, because moved
+    awakening events can change other days of a registration.
     """
-    moved_days: set[tuple[str, str]] = set()
+    registrations: set[int] = set()
+    moved = False
     for collection_date, target_day in mapping.items():
         scan_mask = scans["participant"].eq(participant) & scans[
             "sampling_time"
@@ -1615,8 +1619,22 @@ def _apply_collection_date_mapping(
         target_registration_day = int(target_context["registration_day"])
         target_config = protocol[target_registration - 1]
         source_files = sorted(date_scans["source_file"].dropna().astype(str).unique())
-        for source_day in set(date_scans["day"].astype(str)) - {target_day}:
-            moved_days |= {(participant, source_day), (participant, target_day)}
+        date_events = events.loc[
+            events["participant"].astype(str).eq(participant)
+            & events["timestamp"].dt.strftime("%Y-%m-%d").eq(collection_date)
+            & events["action"].isin(
+                ["barcode_scanned", "spontaneous_awakening", "alarm_stop"]
+            )
+        ]
+        source_registrations = {
+            *date_scans["registration"].astype(int),
+            *date_events["_registration"].dropna().astype(int),
+        }
+        registrations |= {*source_registrations, target_registration}
+        moved |= bool(
+            date_scans["day"].astype(str).ne(target_day).any()
+            or source_registrations - {target_registration}
+        )
 
         for row_index, scan in date_scans.iterrows():
             source_ids = tuple(str(value) for value in scan["_active_saliva_ids"])
@@ -1676,7 +1694,12 @@ def _apply_collection_date_mapping(
             schedule.at[schedule_index, "source_files"] = tuple(
                 dict.fromkeys([*existing_sources, *source_files])
             )
-    return moved_days
+    if not moved:
+        return set()
+    affected = schedule["participant"].eq(participant) & schedule["registration"].isin(
+        registrations
+    )
+    return {(participant, str(day)) for day in schedule.loc[affected, "day"]}
 
 
 def _multiple_collection_date_details(

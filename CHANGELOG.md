@@ -12,8 +12,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stops the conversion with `AmbiguousTimeError`. The time keeps its UTC offset,
   so both occurrences of the hour stay different instants. Such a recording now
   returns values; other results do not change.
-- Timezone-naive logs (`tz=None`) no longer raise `TypeError` when an entered
-  sorting is checked after the day or sample was dropped.
 - Every entered decision (`change`, `override_expected_sample`, or a drop) that
   is not applied now raises with `errors="raise"` and warns with
   `errors="warn"`. Before, some were ignored without notice: for example a

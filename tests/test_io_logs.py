@@ -5698,7 +5698,11 @@ def test_duplicate_scans_in_both_occurrences_stay_distinct(tmp_path):
     )
 
 
-def test_drop_day_after_a_sorting_of_timezone_naive_logs(tmp_path):
+@pytest.mark.parametrize("mixed", [False, True], ids=["same", "mixed"])
+@pytest.mark.parametrize("tz", [None, "Europe/Berlin"], ids=["naive", "aware"])
+def test_drop_day_after_a_sorting_covers_only_times_of_the_same_kind(
+    tmp_path, tz, mixed
+):
     raw_logs = _clock_change_logs(
         tmp_path,
         [
@@ -5706,7 +5710,7 @@ def test_drop_day_after_a_sorting_of_timezone_naive_logs(tmp_path):
             ("b", "2025-05-15 06:10"),
             ("a", "2025-05-15 06:30"),
         ],
-        tz=None,
+        tz=tz,
     )
 
     def convert(decisions):
@@ -5726,9 +5730,19 @@ def test_drop_day_after_a_sorting_of_timezone_naive_logs(tmp_path):
     duplicate = _issue_mask(decisions, "duplicate_scheduled_sample_events")
     decisions.loc[duplicate, "user_decision"] = "drop_day"
 
-    result = cw.logs.convert_raw_logs_to_study_manager_summary(
-        raw_logs, errors="raise", issue_decisions=decisions
-    )
+    if mixed:
+        # Offsets for naive logs, and none for timezone-aware logs.
+        details = json.loads(decisions.loc[ordering, "details"].iloc[0])
+        for recording in details["recordings"]:
+            time = pd.Timestamp(recording["sampling_time"])
+            time = time.tz_localize("UTC" if tz is None else None)
+            recording["sampling_time"] = time.isoformat()
+        decisions.loc[ordering, "details"] = json.dumps(details)
+
+    if mixed:  # The scans are not identified, so the drop does not cover them.
+        result = _reported(raw_logs, decisions, r"Submitted 'change'")
+    else:
+        result = _not_reported(raw_logs, decisions)
 
     assert pd.isna(result.loc["01", ("D1", "a", "sampling_time")])
     assert pd.isna(result.loc["01", ("D1", "day", "date")])

@@ -510,10 +510,15 @@ def convert_raw_logs_to_study_manager_summary(
 
     A decision that is not applied stays quiet if an applied drop covers it, if
     a decision on the current issue of the same kind and target replaces it, or
-    if the results already hold what it asks for. ``keep`` and empty cells ask for
+    if the results already hold what it asks for. Drops of days and samples
+    follow the scans of an override, date mapping, or sorting to the day they
+    are on now. ``sort_samples_by_time`` replaces the assignment of the scans it
+    sorts: an override that was in effect before is not reported when the
+    sorting moves its scan to another sample of the day. ``keep`` and empty cells ask for
     nothing, and an ``accept`` ends with its anomaly, except for the diary
     proposals: a sampling time is reported like the awakening time above if the
-    diary has a value, the sample has no time, and no issue asks for one.
+    diary has a usable value, the sample has no time, and no issue asks for
+    one.
 
     Diary actions require the exact participant/day/position cell and fail
     explicitly if it is absent. Raw timestamps, barcodes, source files, and
@@ -1178,7 +1183,10 @@ def _registration_scans(
                 drop_indices.extend(
                     group.index[1:] if decision == "accept" else group.index
                 )
+        _record_override_scans(report, overrides, scans)
         scans = scans.drop(index=drop_indices)
+    else:
+        _record_override_scans(report, overrides, scans)
     scans = scans.loc[~scans["_registration_unresolved"]].copy()
     scans = _resolve_non_increasing_sampling_times(
         scans,
@@ -1201,6 +1209,20 @@ def _registration_scans(
     scans.attrs["unresolved_day_dates"] = unresolved_day_dates
     scans.attrs["selected_day_dates"] = selected_day_dates
     return scans
+
+
+def _record_override_scans(
+    report: ConversionReport | None,
+    overrides: Mapping[object, str],
+    scans: pd.DataFrame,
+) -> None:
+    """Remember where the scans of submitted overrides are."""
+    if report is None:
+        return
+    samples = dict(zip(scans["_event"], scans["scheduled_sample"]))
+    report.override_scans = {
+        issue_id: (event, samples[event]) for event, issue_id in overrides.items()
+    }
 
 
 def _resolve_non_increasing_sampling_times(
@@ -2656,14 +2678,14 @@ def _report_unapplied_decisions(
         participant = str(context["participant"])
         day = str(context.get("day"))
         sample_id = str(context.get("sample_id"))
-        # An override concerns the sample that it assigns a scan to.
-        covering_sample = (
-            decision.value if decision == "override_expected_sample" else sample_id
-        )
-        if (
-            participant in dropped_participants
-            or (participant, day) in dropped_days
-            or (participant, day, covering_sample) in dropped_samples
+        if participant in dropped_participants or _is_dropped(
+            issue_id,
+            decision,
+            context,
+            events=events,
+            override_scans=report.override_scans,
+            dropped_days=dropped_days,
+            dropped_samples=dropped_samples,
         ):
             continue
         lost = not report.was_reproduced(issue_id)
@@ -2774,6 +2796,117 @@ def _report_unapplied_decisions(
         )
 
 
+def _is_dropped(
+    issue_id: str,
+    decision: str,
+    context: Mapping,
+    *,
+    events: pd.DataFrame,
+    override_scans: Mapping[str, tuple[object, str]],
+    dropped_days: set[tuple[str, str]],
+    dropped_samples: set[tuple[str, str, str]],
+) -> bool:
+    """Whether applied drops of days or samples cover an unapplied decision.
+
+    A decision about scans follows them to the day they are on now, which need
+    not be the day of the old row. Scans that cannot be found are not covered.
+    """
+    participant = str(context["participant"])
+    code = context.get("code")
+    value = getattr(decision, "value", "")
+    details = _details(context)
+
+    if (
+        decision == "override_expected_sample"
+        and code == "expected_sample_not_in_active_metadata"
+    ):
+        if issue_id in override_scans:
+            event, sample_id = override_scans[issue_id]
+        else:
+            event, sample_id = _find_scan(events, participant, details), value
+        if event is None or pd.isna(events.at[event, "_day"]):
+            return False
+        day = str(events.at[event, "_day"])
+        return (participant, day) in dropped_days or (
+            participant,
+            day,
+            sample_id,
+        ) in dropped_samples
+
+    scans = events.loc[
+        events["participant"].astype(str).eq(participant)
+        & events["action"].eq("barcode_scanned")
+        & events["_day"].notna()
+    ]
+    if (
+        decision == "change"
+        and code == "multiple_collection_dates"
+        and value not in _COLLECTION_DATE_MODES
+    ):
+        # Each date is where it was asked to be, or neither place is kept.
+        mapping = _json_object(value)
+        scan_dates = scans["timestamp"].dt.strftime("%Y-%m-%d")
+        for collection_date, target in mapping.items():
+            days = set(scans.loc[scan_dates.eq(collection_date), "_day"])
+            if not days or any(
+                day != target
+                and not {(participant, day), (participant, target)} <= dropped_days
+                for day in days
+            ):
+                return False
+        return bool(mapping)
+    if decision == "change" and code == "non_increasing_sampling_times":
+        recordings = _detail_entries(details, "recordings")
+        days = []
+        for recording in recordings:
+            matches = [
+                scan["_day"]
+                for _, scan in scans.iterrows()
+                if str(scan["source_file"]) == recording.get("source_file")
+                and scan["timestamp"].floor("s").isoformat()
+                == recording.get("sampling_time")
+                and (scan["payload"] or {}).get("barcode_value")
+                == recording.get("barcode")
+            ]
+            if len(matches) != 1:
+                return False
+            days.append(matches[0])
+        return bool(days) and all((participant, day) in dropped_days for day in days)
+
+    day = str(context.get("day"))
+    return (participant, day) in dropped_days or (
+        participant,
+        day,
+        str(context.get("sample_id")),
+    ) in dropped_samples
+
+
+def _find_scan(events: pd.DataFrame, participant: str, details: Mapping) -> object:
+    """Return the event of the one raw scan that an override row describes."""
+    if not {"source_file", "timestamp", "scheduled_sample"} <= set(details):
+        return None
+    scans = events.loc[
+        events["participant"].astype(str).eq(participant)
+        & events["action"].eq("barcode_scanned")
+    ]
+    matches = [
+        index
+        for index, scan in scans.iterrows()
+        if str(scan["source_file"]) == details["source_file"]
+        and scan["timestamp"].isoformat() == details["timestamp"]
+        and _scheduled_sample(scan["payload"] or {}) == details["scheduled_sample"]
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _detail_entries(details: Mapping, key: str) -> list[dict]:
+    """Return a list of entries from the details of an edited row."""
+    entries = details.get(key)
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
 def _patched_sampling_time(
     result: pd.DataFrame, *, participant: str, day: str, sample_id: str, **kwargs
 ) -> pd.Timestamp | None:
@@ -2791,7 +2924,13 @@ def _patched_sampling_time(
             sample_id=sample_id,
             **kwargs,
         )
-    except Exception:
+    except (
+        AmbiguousTimeError,
+        NonExistentTimeError,
+        OverflowError,
+        TypeError,
+        ValueError,
+    ):
         return None
     return patched.at[participant, (day, sample_id, "sampling_time")]
 
@@ -2810,33 +2949,22 @@ def _is_in_place(
     Without proof this is ``False``, so that the decision is reported.
     """
     participant = str(context["participant"])
-    if participant not in result.index or kept.empty:
+    if participant not in result.index:
         return False
     day = str(context.get("day"))
     code = context.get("code")
     value = getattr(decision, "value", "")
     details = _details(context)
-    kept = kept.loc[kept["participant"].eq(participant)]
+    # Only the checks of scans need one; the table has no columns without any.
+    if not kept.empty:
+        kept = kept.loc[kept["participant"].eq(participant)]
 
     if decision == "override_expected_sample":
         # The one raw scan of the old row, which must still hold the sample.
-        scans = events.loc[
-            events["participant"].astype(str).eq(participant)
-            & events["action"].eq("barcode_scanned")
-        ]
-        matches = [
-            index
-            for index, scan in scans.iterrows()
-            if str(scan["source_file"]) == details.get("source_file")
-            and scan["timestamp"].isoformat() == details.get("timestamp")
-            and _scheduled_sample(scan["payload"] or {})
-            == details.get("scheduled_sample")
-        ]
-        if len(matches) != 1:
+        event = _find_scan(events, participant, details)
+        if event is None or kept.empty:
             return False
-        holder = kept.loc[
-            kept["_event"].eq(matches[0]) & kept["scheduled_sample"].eq(value)
-        ]
+        holder = kept.loc[kept["_event"].eq(event) & kept["scheduled_sample"].eq(value)]
         return any(
             pd.notna(result.at[participant, (other, value, "sampling_time")])
             for other in holder["day"]
@@ -2853,7 +2981,11 @@ def _is_in_place(
         return bool(pd.notna(current) and current == wanted)
     if code == "multiple_collection_dates":
         if value in _COLLECTION_DATE_MODES:
-            dates = [entry["date"] for entry in details.get("dates", [])]
+            dates = [
+                entry["date"]
+                for entry in _detail_entries(details, "dates")
+                if isinstance(entry.get("date"), str)
+            ]
             column = (day, _DAY_SAMPLE, "date")
             if not dates or column not in result.columns:
                 return False
@@ -2862,6 +2994,8 @@ def _is_in_place(
             return bool(
                 pd.notna(current) and current.strftime("%Y-%m-%d") == pick(dates)
             )
+        if kept.empty:
+            return False
         scan_dates = kept["sampling_time"].dt.strftime("%Y-%m-%d")
         mapping = _json_object(value)
         return bool(mapping) and all(
@@ -2871,7 +3005,9 @@ def _is_in_place(
         )
     if code == "non_increasing_sampling_times":
         # Every scan of the old row is on this day, in the order of the samples.
-        recordings = details.get("recordings", [])
+        recordings = _detail_entries(details, "recordings")
+        if kept.empty:
+            return False
         held = []
         for recording in recordings:
             match = kept.loc[

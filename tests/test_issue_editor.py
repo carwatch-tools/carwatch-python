@@ -13,9 +13,13 @@ from tests.test_io_logs import (
     _awakening_diary,
     _epoch_ms,
     _log_line,
+    _metadata_event,
     _ordering_case,
+    _raw_logs,
     _reregistration_case,
+    _scan_event,
     _study_metadata,
+    _undecided,
 )
 
 
@@ -1783,3 +1787,33 @@ def test_editor_does_not_settle_an_override_with_a_decision_on_another_scan(tmp_
         rejected = rows.loc[rows["user_decision"].eq("override_expected_sample")]
         assert len(rejected) == 1
         assert "Not applied: " in editor._status.value
+
+
+def test_editor_keeps_the_proposal_of_ambiguous_replacement_candidates(tmp_path):
+    day_one = [
+        _metadata_event("2025-06-15 05:45", ["a", "b"], study_name="A"),
+        _scan_event("2025-06-15 06:00", "a"),
+        _metadata_event("2025-06-16 05:40", ["a", "b"], study_name="A"),
+        _scan_event("2025-06-16 06:00", "bad", "x", "one"),
+        _scan_event("2025-06-16 06:00", "bad", "y", "two"),
+        _metadata_event("2025-06-17 05:40", ["x", "y"], study_name="B"),
+    ]
+    raw_logs = _raw_logs(tmp_path, day_one)
+    first = _undecided(raw_logs)
+    old = first.loc[first["code"].eq("expected_sample_not_in_active_metadata")].copy()
+    old["user_decision"], old["user_decision_value"] = "override_expected_sample", "a"
+    reregistration = first.loc[first["code"].eq("possible_reregistration")].copy()
+    reregistration["user_decision"] = "change"
+    reregistration["user_decision_value"] = '{"registration": 2}'
+    decisions = pd.concat([reregistration, old.iloc[:1]], ignore_index=True)
+    editor = cw.logs.interactive_conversion_issue_report(raw_logs, decisions)
+
+    editor.refresh()
+
+    rows = editor.grid.data
+    current = rows.loc[
+        rows["code"].eq("expected_sample_not_in_active_metadata")
+        & ~rows["issue_id"].isin(old["issue_id"])
+    ]
+    assert len(current) == 2
+    assert current["user_decision"].tolist() == ["accept", "accept"]

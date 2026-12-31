@@ -18,7 +18,6 @@ from carwatch._conversion_report import (
     IssueDecision,
     _RejectedDecisionWarning,
     _replacements,
-    _replaces,
     normalize_issue_decisions,
 )
 
@@ -651,12 +650,15 @@ def _withdraw_prefilled_accepts(
         & previous["user_decision"].isin(_VALUE_DECISIONS)
     ]
     current = normalize_issue_decisions(refreshed).reset_index()
-    known = set(previous["issue_id"])
-    for row_index, row in current.iterrows():
-        if row["issue_id"] not in known and any(
-            _replaces(row, old, _row_decision(old)) for _, old in entered.iterrows()
-        ):
-            current.loc[row_index, ["user_decision", "user_decision_value"]] = ""
+    issues = current.to_dict("records")
+    replacing = {
+        issue["issue_id"]
+        for _, old in entered.iterrows()
+        for issue in _replacements(issues, old, _row_decision(old))
+    }
+    replacing -= set(previous["issue_id"])
+    rows = current["issue_id"].isin(replacing)
+    current.loc[rows, ["user_decision", "user_decision_value"]] = ""
     return normalize_issue_decisions(current)
 
 

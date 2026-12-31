@@ -169,6 +169,9 @@ class ConversionReport:
     _handled_decisions: set[str] = field(default_factory=set)
     # The scans that conversion kept, with the index of their raw event.
     kept_scans: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # Per submitted override: the event of its scan and the sample that the scan
+    # had before unresolved scans were left out.
+    override_scans: dict[str, tuple[object, str]] = field(default_factory=dict)
 
     @classmethod
     def from_raw_logs(
@@ -765,9 +768,13 @@ def _replaces(
     new, old = _details(current), _details(stale)
     if code == "expected_sample_not_in_active_metadata":
         # One issue per scan.
+        # A scan without an expected sample records a null one.
         keys = ["timestamp", "source_file", "scheduled_sample"]
-        return all(old.get(key) is not None for key in keys) and all(
-            new.get(key) == old[key] for key in keys
+        return (
+            all(key in old and key in new for key in keys)
+            and old["timestamp"] is not None
+            and old["source_file"] is not None
+            and all(new[key] == old[key] for key in keys)
         )
     if code == "possible_reregistration":
         return (

@@ -79,15 +79,21 @@ data without it. This happens, for example, if another correction such as a
 changed re-registration removes the issue that carries a sampling time, a
 collection-date mapping, or a sample override, if a decision has no effect on
 the issue it is set on, or if its effect is discarded, for example an override
-of a scan that stays excluded because its re-registration is kept. Some strict conversions that ran with version 1.0.1
-therefore stop now: they left out an entered decision. Set the decision on an
-issue of the report created with your current decisions, or clear it. The
-converter does not guess a new target.
+of a scan that stays excluded because its re-registration is kept. Some strict
+conversions that ran with version 1.0.1 therefore stop now: they left out an
+entered decision. Set the decision on an issue of the report created with your
+current decisions, or clear it. The converter does not guess a new target.
 
 It stays quiet if nothing that you entered is lost:
 
 * the decision is ``keep`` or empty,
-* an applied drop covers its participant, day, or sample,
+* an applied drop covers its participant, day, or sample. For a sample
+  override, a date mapping, or a sorting, the day is the one its scans are on
+  now, which need not be the day of the old row,
+* you sort the samples of a day by time and the sorting moves a scan that your
+  override assigned: the sorting replaces that assignment. The override has to
+  be in effect before the sorting, and the scan stays in the results on that
+  day,
 * its issue is gone and you decided the current issue of the same kind and
   target instead, or
 * the results already hold what it asks for, for example a sample already has
@@ -152,10 +158,11 @@ manual correction; other successfully applied decisions are still hidden. An
 entered decision that was not applied stays in the grid as unresolved, and the
 status names the reason. So does a diary decision that you entered with
 ``change`` if the diary has no usable value for it. Choose **Leave unresolved**
-to clear such a row, or change the decision, and refresh again. After a rejected entered decision, the current issue of the same kind and
-target is shown as **Leave unresolved** instead of with a prefilled ``accept``,
-so that only a decision you make there replaces yours. The final conversion is
-always a separate strict call using ``editor.decisions``.
+to clear such a row, or change the decision, and refresh again. After a
+rejected entered decision, the current issue of the same kind and target is
+shown as **Leave unresolved** instead of with a prefilled ``accept``, so that
+only a decision you make there replaces yours. The final conversion is always a
+separate strict call using ``editor.decisions``.
 
 .. figure:: ../images/conversion_issue_editor.png
     :alt: Interactive conversion-issue editor with an issue grid and decision panel

@@ -29,6 +29,10 @@ Non-negotiable:
   column levels. `simple=True` is display-only.
 - Preserve registration, study-name, sample-position, timing, and source
   provenance through transformations.
+- An issue ID can change when an upstream correction is applied; a submitted
+  decision must not depend on its issue being reproduced.
+- A conversion step that applies a decision must call
+  `report.mark_handled(...)`; otherwise the decision is reported as not applied.
 
 ## Data protection
 

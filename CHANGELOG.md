@@ -15,11 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also with `errors="raise"`. This affects 1.0.0 and 1.0.1. Recheck results made
   with drop decisions: convert again and compare, or check that everything you
   dropped is missing from the results.
-- A drop that cannot be applied now raises with `errors="raise"` and warns with
-  `errors="warn"`. This applies to a changed issue whose participant, day, or
-  sample is not part of the results, or whose day received or lost data through
-  a re-registration or collection-date decision, and to `drop_participant` on a
-  cohort-wide issue, which was ignored without notice before.
+- Such a drop on a changed or removed issue is not applied, and now raises with
+  `errors="raise"` and warns with `errors="warn"`, if its participant, day, or
+  sample is not part of the results, if a re-registration or collection-date
+  decision moved data into or out of the day, or, for `drop_sample`, if the
+  sample holds a scan that another decision assigned to it. A drop on an issue
+  that is still part of the report applies to the day or sample as it is after
+  all corrections, as before.
+- `drop_participant` on a cohort-wide issue, which was ignored without notice,
+  now raises or warns.
+- A drop whose issue was changed by accepting a collection date or a sample
+  override no longer fails with "Issue decisions contain IDs that were not
+  reproduced".
 - The interactive conversion-issue editor no longer always shows **Leave
   unresolved** in the decision dropdown, which resolves the known limitation
   listed under 1.0.1. It now shows the stored decision, and choosing **Leave

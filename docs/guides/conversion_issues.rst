@@ -47,13 +47,23 @@ Decision fields
     Remove the affected analysis scope while retaining the raw event history
     and decision provenance.
 
-    A drop also takes effect when another submitted correction changes the
-    issue that carries it. It is not applied if its participant, day, or sample
-    is not part of the results, if a re-registration or collection-date decision
-    moved data into or out of the day, or if ``drop_participant`` is set on a
-    cohort-wide issue. ``errors="raise"`` then stops conversion, and
-    ``errors="warn"`` warns and keeps the data. In that case, set the drop on an
-    issue of the report created with your current decisions, or clear it.
+    A drop on an issue that is still part of the report applies to the day or
+    sample as it is after all corrections, including data that a
+    re-registration or collection-date decision moved there.
+
+    A drop also takes effect when another submitted correction changes or
+    removes the issue that carries it. Such a drop is not applied if its
+    participant, day, or sample is not part of the results, if a
+    re-registration or collection-date decision moved data into or out of the
+    day, or, for ``drop_sample``, if the sample holds a scan that another
+    decision assigned to it. ``drop_participant`` on a cohort-wide issue is never applied. In
+    these cases ``errors="raise"`` stops conversion, and ``errors="warn"``
+    warns and keeps the data. Set the drop on an issue of the report created
+    with your current decisions, or clear it. If no suitable issue is left,
+    remove the data from the results after conversion.
+
+    Accepting a proposed ``drop_day`` is different from deciding ``drop_day``:
+    if another correction removes the anomaly, the day is kept.
 
 An empty decision is unresolved. ``errors="raise"`` then stops conversion;
 ``errors="warn"`` returns advisory results and issues.

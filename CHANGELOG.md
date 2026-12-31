@@ -39,13 +39,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again and compare, or check that every entered time is in the results. Such a
   time is now applied if its day has no awakening time and its date matches the
   day's collection date. Otherwise it raises with `errors="raise"` and warns
-  with `errors="warn"`; the conversion guide lists the cases. An accepted diary
-  proposal is not applied to a changed issue, and now raises or warns if the
-  day has no awakening time and no issue asks for one.
+  with `errors="warn"`; the conversion guide lists the cases. A decision on the
+  current issue of the day replaces the earlier time. An accepted diary proposal
+  is not applied to a changed issue, and now raises or warns if the diary has a
+  time for the day, the day has none, and no issue asks for one.
 - A manual awakening time whose issue was changed by accepting a collection
   date, sample override, duplicate scan, registration order, or
   re-registration no longer fails with "Issue decisions contain IDs that were
   not reproduced".
+- The interactive conversion-issue editor no longer hides a drop, awakening
+  time, or sampling-time patch that a refresh did not apply. Before, the grid
+  showed no open issue and no message, and the strict conversion with
+  `editor.decisions` then failed on a decision that could not be cleared. Such a
+  decision now stays in the grid as unresolved with its reason, until it is
+  changed or cleared.
 - The interactive conversion-issue editor no longer always shows **Leave
   unresolved** in the decision dropdown, which resolves the known limitation
   listed under 1.0.1. It now shows the stored decision, and choosing **Leave

@@ -68,6 +68,14 @@ _LEGACY_DIARY_ACTIONS = {
     "patch_sampling_time",
     "patch_awakening_time",
 }
+_DROP_DECISIONS = {"drop_participant", "drop_day", "drop_sample"}
+# Issue codes whose ID a correction of one day's scans can change on that day.
+_DAY_SCAN_ISSUE_CODES = {
+    "duplicate_scheduled_sample_events",
+    "missing_awakening_time",
+    "missing_scheduled_sample_event",
+    "non_increasing_sampling_times",
+}
 
 
 class IssueDecision(str):
@@ -138,6 +146,7 @@ class ConversionReport:
     collection_date_changes: dict[tuple[str, str], str] = field(default_factory=dict)
     issues: list[dict[str, Any]] = field(default_factory=list)
     moved_days: set[tuple[str, str]] = field(default_factory=set)
+    assigned_samples: set[tuple[str, str, str]] = field(default_factory=set)
     _issue_occurrences: Counter[str] = field(default_factory=Counter)
     _encountered_decisions: set[str] = field(default_factory=set)
 
@@ -281,7 +290,7 @@ class ConversionReport:
         return [
             (str(decision), self.decision_contexts[issue_id])
             for issue_id, decision in sorted(self.decisions.items())
-            if decision in {"drop_participant", "drop_day", "drop_sample"}
+            if decision in _DROP_DECISIONS
             and issue_id not in self._encountered_decisions
         ]
 
@@ -330,6 +339,7 @@ class ConversionReport:
                 decision=decision,
                 stale=stale,
                 stale_code=stale_code,
+                stale_is_drop=self.decisions[issue_id] in _DROP_DECISIONS,
             ):
                 return True
         return False
@@ -691,6 +701,7 @@ def _can_supersede(
     decision: IssueDecision,
     stale: Mapping[str, Any],
     stale_code: str,
+    stale_is_drop: bool,
 ) -> bool:
     if decision == "keep":
         return False
@@ -713,6 +724,13 @@ def _can_supersede(
     upstream_code = str(upstream.get("code", ""))
     if upstream_code in {"ambiguous_protocol_order", "cyclic_protocol_order"}:
         return decision == "accept"
+    if stale_is_drop:
+        return _can_change_drop_issue(
+            upstream_code,
+            decision,
+            same_day=upstream.get("day") == stale.get("day"),
+            stale_code=stale_code,
+        )
     if upstream_code == "multiple_collection_dates":
         return (
             decision == "change"
@@ -747,6 +765,47 @@ def _can_supersede(
             "non_increasing_sampling_times",
             "missing_scheduled_sample_event",
         }
+    )
+
+
+def _can_change_drop_issue(
+    upstream_code: str,
+    decision: IssueDecision,
+    *,
+    same_day: bool,
+    stale_code: str,
+) -> bool:
+    """Whether a correction can change the ID of an issue that carries a drop."""
+    if upstream_code == "expected_sample_not_in_active_metadata":
+        return (
+            same_day
+            and decision in {"accept", "override_expected_sample"}
+            and stale_code in {*_DAY_SCAN_ISSUE_CODES, "multiple_collection_dates"}
+        )
+    if upstream_code == "duplicate_scheduled_sample_events":
+        return same_day and decision == "accept" and stale_code in _DAY_SCAN_ISSUE_CODES
+    if upstream_code == "multiple_collection_dates":
+        if decision == "change" and decision.value not in _COLLECTION_DATE_MODES:
+            # A date mapping moves scans to other days.
+            return stale_code in {*_DAY_SCAN_ISSUE_CODES, "multiple_collection_dates"}
+        return (
+            same_day
+            and decision in {"accept", "change"}
+            and stale_code == "missing_awakening_time"
+        )
+    # The remaining corrections concern whole registrations, not one day.
+    if upstream_code == "possible_reregistration" and decision == "change":
+        return stale_code in {
+            *_DAY_SCAN_ISSUE_CODES,
+            "expected_sample_not_in_active_metadata",
+            "invalid_day_expected",
+            "manifest_registration_missing",
+            "multiple_collection_dates",
+        }
+    return (
+        upstream_code in {"possible_reregistration", "registration_order_violation"}
+        and decision == "accept"
+        and stale_code in {"missing_awakening_time", "non_increasing_sampling_times"}
     )
 
 

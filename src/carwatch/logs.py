@@ -430,14 +430,24 @@ def convert_raw_logs_to_study_manager_summary(
       sample ID in ``user_decision_value``;
     - ``change`` with an issue-specific ``user_decision_value``.
 
-    Another submitted correction can change the issue that carries a drop, so
-    that its ``issue_id`` is not reproduced. The drop is then applied from the
-    ``participant``, ``day``, and ``sample_id`` of the submitted row, so keep
-    these columns unchanged. A drop is not applied if its participant, day, or
-    sample is not part of the results, if a re-registration or collection-date
-    decision moved data into or out of the day, or if ``drop_participant`` is
-    set on a cohort-wide issue. ``errors="raise"`` then raises, and
-    ``errors="warn"`` warns and keeps the data.
+    A drop on an issue that is still part of the report applies to the day or
+    sample as it is after all corrections, including data that a
+    re-registration or collection-date decision moved there.
+
+    Another submitted correction can also change or remove the issue that
+    carries a drop, so that its ``issue_id`` is not reproduced. The drop is
+    then applied from the ``participant``, ``day``, and ``sample_id`` of the
+    submitted row, so keep these columns unchanged. Such a drop is not applied
+    if its participant, day, or sample is not part of the results, if a
+    re-registration or collection-date decision moved data into or out of the
+    day, or, for ``drop_sample``, if the sample holds a scan that another
+    decision assigned to it. ``drop_participant`` on a cohort-wide issue is never applied. In
+    these cases ``errors="raise"`` raises, and ``errors="warn"`` warns and
+    keeps the data. If no suitable issue is left to carry the drop, remove the
+    data from the results after conversion.
+
+    An accepted ``drop_day`` proposal is not a ``drop_day`` decision: if
+    another correction removes the anomaly, the day is kept.
 
     Supported ``change`` values are:
 
@@ -934,6 +944,9 @@ def _registration_scans(
             )
             if decision == "accept" and override_target is not None:
                 scheduled_sample = override_target
+                report.assigned_samples.add(
+                    (str(row["participant"]), str(day), override_target)
+                )
             elif decision == "override_expected_sample":
                 scheduled_sample = decision.value
                 if not scheduled_sample:
@@ -950,6 +963,9 @@ def _registration_scans(
                         f"requested_sample={scheduled_sample!r}, "
                         f"active_saliva_ids={list(config.saliva_ids)!r}."
                     )
+                report.assigned_samples.add(
+                    (str(row["participant"]), str(day), scheduled_sample)
+                )
             else:
                 continue
         sample_position = config.saliva_ids.index(scheduled_sample) + 1
@@ -1101,6 +1117,7 @@ def _registration_scans(
                     "target_position"
                 ]
                 raw_recorded_keys.add(reassignment["target_key"])
+                report.assigned_samples.add(reassignment["target_key"])
             else:
                 drop_indices.extend(
                     group.index[1:] if decision == "accept" else group.index
@@ -1228,6 +1245,11 @@ def _resolve_non_increasing_sampling_times(
                 f"recorded_sample_positions={recorded_positions!r}."
             )
         _sort_scan_events_by_time(result, ordered)
+        moved = result.loc[ordered.index, "sampling_time"].ne(ordered["sampling_time"])
+        report.assigned_samples |= {
+            (str(participant), str(day), str(sample_id))
+            for sample_id in ordered.loc[moved, "scheduled_sample"]
+        }
         corrected = result.loc[ordered.index].sort_values(
             "sample_position", kind="stable"
         )
@@ -2377,7 +2399,7 @@ def _apply_issue_decisions(
             ):
                 continue
             reason = _lost_drop_conflict(
-                target, schedule=schedule, moved_days=report.moved_days
+                target, result=result, schedule=schedule, report=report
             )
             if reason is None:
                 dropped.add(target)
@@ -2471,8 +2493,9 @@ def _apply_issue_decisions(
 def _lost_drop_conflict(
     target: tuple[str, ...],
     *,
+    result: pd.DataFrame,
     schedule: pd.DataFrame,
-    moved_days: set[tuple[str, str]],
+    report: ConversionReport,
 ) -> str | None:
     """Explain why an unreproduced day or sample drop cannot be applied."""
     matches = schedule
@@ -2480,7 +2503,12 @@ def _lost_drop_conflict(
         matches = matches.loc[matches[column].astype(str).eq(value)]
     if matches.empty:
         return "the results contain no such participant, day, or sample"
-    if target[:2] in moved_days:
+    if target in report.assigned_samples:
+        participant, day, sample_id = target
+        # An assigned scan can be gone again, e.g. as an unresolved duplicate.
+        if pd.notna(result.at[participant, (day, sample_id, "sampling_time")]):
+            return "another submitted decision assigns a scan to this sample"
+    if target[:2] in report.moved_days:
         return (
             "another submitted decision moves data into or out of this day, so the "
             "day may no longer hold the data the drop was chosen for"
@@ -2505,7 +2533,8 @@ def _reject_drop(
     )
     message = (
         f"Submitted {decision!r} was not applied: {context}: {reason}. Set the drop "
-        "on an issue of the current report or clear the decision."
+        "on an issue of the current report or clear the decision. If no suitable "
+        "issue is left, remove the data from the results after conversion."
     )
     if errors == "raise":
         raise SchemaError(message)

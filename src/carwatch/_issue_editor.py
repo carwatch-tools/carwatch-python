@@ -7,13 +7,17 @@ import html
 import json
 import re
 import warnings
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
 
-from carwatch._conversion_report import normalize_issue_decisions
+from carwatch._conversion_report import (
+    _RejectedDecisionWarning,
+    normalize_issue_decisions,
+)
 
 _CHANGE_CODES = {
     "multiple_collection_dates",
@@ -47,7 +51,9 @@ class ConversionIssueEditor:
     :func:`carwatch.logs.interactive_conversion_issue_report`. The visible
     grid contains unresolved issues only. :attr:`decisions` retains the full
     decision history, including accepted upstream corrections that disappeared
-    after a refresh and are still required for a final strict conversion.
+    after a refresh and are still required for a final strict conversion. A
+    submitted decision that a refresh did not apply stays in the grid as
+    unresolved, with the reason in the status, until it is changed or cleared.
     """
 
     raw_logs: pd.DataFrame
@@ -73,6 +79,10 @@ class ConversionIssueEditor:
     _refresh_button: Any = field(init=False, repr=False)
     _updating_controls: bool = field(default=False, init=False, repr=False)
     _awaiting_values: bool = field(default=False, init=False, repr=False)
+    # Reasons of the decisions that the last refresh did not apply, by issue ID,
+    # and those reported before that it no longer reports.
+    _rejected: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+    _settled: list[str] = field(default_factory=list, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._widgets = _widget_dependencies()
@@ -121,8 +131,7 @@ class ConversionIssueEditor:
             self.manual_diary,
         )
         while True:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
+            with _recorded_rejections() as rejected:
                 try:
                     _, report = self.convert(
                         self.raw_logs,
@@ -156,14 +165,33 @@ class ConversionIssueEditor:
         updated_history = _clear_decisions(self._history, deferred_errors)
         refreshed = _preserve_unresolved_decisions(updated_history, refreshed)
         self._history = _merge_history(updated_history, refreshed)
+        self._settled = [key for key in self._rejected if key not in rejected]
+        self._rejected = rejected
         self._visible_issues = _unresolved_issues(refreshed)
+        if rejected:
+            rows = self._history["issue_id"].isin(rejected)
+            self._history.loc[rows, "resolution_status"] = "unresolved"
+            self._visible_issues = normalize_issue_decisions(
+                pd.concat(
+                    [
+                        self._visible_issues.loc[
+                            ~self._visible_issues["issue_id"].isin(rejected)
+                        ],
+                        self._history.loc[rows],
+                    ]
+                ).reset_index()
+            )
         self._selected_issue_id = None
         self._grid.data = _grid_frame(self._visible_issues)
         self._clear_detail()
         self._update_status()
         visible_issue_ids = set(self._visible_issues["issue_id"])
         target_issue_id = next(
-            (issue_id for issue_id in deferred_errors if issue_id in visible_issue_ids),
+            (
+                issue_id
+                for issue_id in [*deferred_errors, *rejected]
+                if issue_id in visible_issue_ids
+            ),
             None,
         )
         if target_issue_id is None and not self._visible_issues.empty:
@@ -384,7 +412,44 @@ class ConversionIssueEditor:
     def _update_status(self) -> None:
         count = len(self._visible_issues)
         noun = "issue" if count == 1 else "issues"
-        self._status.value = f"<b>{count}</b> unresolved {noun}"
+        notes = [f"<b>{count}</b> unresolved {noun}"]
+        rows = self._history.reset_index()
+        rows = rows.loc[rows["user_decision"].fillna("").ne("")]
+        for _, row in rows.iterrows():
+            issue_id = str(row["issue_id"])
+            if issue_id in self._rejected:
+                note = f"Not applied: {self._rejected[issue_id]}"
+            elif issue_id in self._settled:
+                note = (
+                    "No longer reported as not applied; it now takes effect or "
+                    "another decision replaces it"
+                )
+            else:
+                continue
+            notes.append(
+                f"<span style='color:#b42318'>{html.escape(note)} "
+                f"({html.escape(_issue_label(row))})</span>"
+            )
+        self._status.value = "<br>".join(notes)
+
+
+@contextmanager
+def _recorded_rejections() -> Iterator[dict[str, str]]:
+    """Silence user warnings, but record the decisions that were not applied."""
+    rejected: dict[str, str] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        warnings.simplefilter("always", _RejectedDecisionWarning)
+        show = warnings.showwarning
+
+        def record(message, *args, **kwargs):
+            if isinstance(message, _RejectedDecisionWarning):
+                rejected.update(dict.fromkeys(message.issue_ids, message.reason))
+            else:
+                show(message, *args, **kwargs)
+
+        warnings.showwarning = record
+        yield rejected
 
 
 def _widget_dependencies() -> Any:

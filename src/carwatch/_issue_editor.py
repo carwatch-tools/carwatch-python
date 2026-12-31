@@ -17,6 +17,7 @@ import pandas as pd
 from carwatch._conversion_report import (
     IssueDecision,
     _RejectedDecisionWarning,
+    _replacements,
     _replaces,
     normalize_issue_decisions,
 )
@@ -586,7 +587,8 @@ def _replaced_rows(
     current = normalize_issue_decisions(refreshed).reset_index()
     submitted = normalize_issue_decisions(submitted)
     decided = set(submitted.loc[submitted["user_decision"].ne(""), "issue_id"])
-    decided = current.loc[current["issue_id"].isin({*decided, *kept})]
+    decided = {*decided, *kept}
+    issues = current.to_dict("records")
     old = normalize_issue_decisions(history).reset_index()
     old = old.loc[
         old["issue_id"].isin(rejected)
@@ -597,7 +599,8 @@ def _replaced_rows(
         row["issue_id"]
         for _, row in old.iterrows()
         if any(
-            _replaces(issue, row, _row_decision(row)) for _, issue in decided.iterrows()
+            issue["issue_id"] in decided
+            for issue in _replacements(issues, row, _row_decision(row))
         )
     ]
 

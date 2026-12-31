@@ -167,6 +167,8 @@ class ConversionReport:
     _encountered_decisions: set[str] = field(default_factory=set)
     # Submitted decisions that were applied or reported as not applied.
     _handled_decisions: set[str] = field(default_factory=set)
+    # The scans that conversion kept, with the index of their raw event.
+    kept_scans: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @classmethod
     def from_raw_logs(
@@ -346,8 +348,7 @@ class ConversionReport:
         """Whether a decision on a current issue replaces a lost one."""
         return any(
             issue["resolution_status"] == "resolved"
-            and _replaces(issue, context, decision)
-            for issue in self.issues
+            for issue in _replacements(self.issues, context, decision)
         )
 
     def mark_unresolved(self, issue_id: str) -> None:
@@ -764,7 +765,7 @@ def _replaces(
     new, old = _details(current), _details(stale)
     if code == "expected_sample_not_in_active_metadata":
         # One issue per scan.
-        keys = ["timestamp", "source_file"]
+        keys = ["timestamp", "source_file", "scheduled_sample"]
         return all(old.get(key) is not None for key in keys) and all(
             new.get(key) == old[key] for key in keys
         )
@@ -781,6 +782,21 @@ def _replaces(
             }
         return same_day
     return same_day and _text(current.get("sample_id")) == _text(stale.get("sample_id"))
+
+
+def _replacements(
+    issues: Sequence[Mapping[str, Any]],
+    stale: Mapping[str, Any],
+    decision: IssueDecision,
+) -> list[Mapping[str, Any]]:
+    """Return the current issues whose decision can replace a lost one.
+
+    Two scans that an old row cannot tell apart are not replaced by either.
+    """
+    matches = [issue for issue in issues if _replaces(issue, stale, decision)]
+    if stale.get("code") == "expected_sample_not_in_active_metadata":
+        return matches if len(matches) == 1 else []
+    return matches
 
 
 def _text(value: Any) -> str:

@@ -12,9 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not applied now raises with `errors="raise"` and warns with
   `errors="warn"`. Before, some were ignored without notice: for example a
   sampling time, a collection-date mapping, or a sample override whose issue a
-  changed re-registration removed, or a decision set on an issue it has no
-  effect on. An accepted diary sampling time is reported if its issue is gone,
-  the diary has a value, the sample has no time, and no issue asks for one.
+  changed re-registration removed, a decision set on an issue it has no effect
+  on, or an override of a scan that stays excluded. An accepted diary sampling
+  time is reported if its issue is gone, the diary has a usable value, the
+  sample has no time, and no issue asks for one.
   Results do not change, but **some strict conversions that ran before now
   stop**, because they left out an entered decision. This affects 1.0.0 and
   1.0.1. Recheck results made with such decisions: convert again with

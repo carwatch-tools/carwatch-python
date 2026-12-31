@@ -13,6 +13,7 @@ from tests.test_io_logs import (
     _awakening_diary,
     _epoch_ms,
     _log_line,
+    _ordering_case,
     _reregistration_case,
     _study_metadata,
 )
@@ -1763,3 +1764,22 @@ def test_editor_settles_an_old_diary_row_replaced_on_the_current_issue(
     assert "Not applied" not in editor._status.value
     assert "No longer reported as not applied" in editor._status.value
     _strict(raw_logs, editor, None)
+
+
+def test_editor_does_not_settle_an_override_with_a_decision_on_another_scan(tmp_path):
+    raw_logs, decisions = _ordering_case(
+        tmp_path, "06:00:00.123", other_expected="bad", other_file=False
+    )
+    path = tmp_path / "issues.csv"
+    decisions.to_csv(path, index=False)
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, cw.logs.load_conversion_issue_report(path)
+    )
+
+    for _ in range(2):
+        editor._refresh_button.click()
+
+        rows = editor.grid.data
+        rejected = rows.loc[rows["user_decision"].eq("override_expected_sample")]
+        assert len(rejected) == 1
+        assert "Not applied: " in editor._status.value

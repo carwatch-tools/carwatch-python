@@ -4515,26 +4515,27 @@ def test_rejected_decision_warning_survives_pickling():
 _SECOND_REGISTRATION = ("possible_reregistration", "change", '{"registration": 2}')
 
 
-def _moved_scans_case(tmp_path, *scans):
+def _moved_scans_case(tmp_path, *scans, day="2025-06-16"):
     """Return raw logs whose D2 scans a changed re-registration moves to ``x, y``.
 
-    Each scan is ``(time, expected, recorded)`` on 06-16. In the first report
+    Each scan is ``(time, expected, recorded)`` on ``day``. In the first report
     they belong to registration ``a, b``.
     """
+    before, after = ((pd.Timestamp(day) + pd.Timedelta(days=n)).date() for n in (-1, 1))
     return _raw_logs(
         tmp_path,
         [
-            _metadata_event("2025-06-15 05:50", ["a", "b"], study_name="A"),
-            _awakening_event("2025-06-15 05:55"),
-            _scan_event("2025-06-15 06:00", "a", barcode="101"),
-            _scan_event("2025-06-15 06:30", "b", barcode="102"),
-            _metadata_event("2025-06-16 05:55", ["a", "b"], study_name="A"),
-            _awakening_event("2025-06-16 05:58"),
+            _metadata_event(f"{before} 05:50", ["a", "b"], study_name="A"),
+            _awakening_event(f"{before} 05:55"),
+            _scan_event(f"{before} 06:00", "a", barcode="101"),
+            _scan_event(f"{before} 06:30", "b", barcode="102"),
+            _metadata_event(f"{day} 05:55", ["a", "b"], study_name="A"),
+            _awakening_event(f"{day} 05:58"),
             *(
-                _scan_event(f"2025-06-16 {time}", expected, recorded, barcode=time)
+                _scan_event(f"{day} {time}", expected, recorded, barcode=time)
                 for time, expected, recorded in scans
             ),
-            _metadata_event("2025-06-17 05:55", ["x", "y"], study_name="B"),
+            _metadata_event(f"{after} 05:55", ["x", "y"], study_name="B"),
         ],
     )
 
@@ -4580,14 +4581,14 @@ def _issue_id_of(decisions, code, day=None, sample_id=None):
     return decisions.loc[mask.fillna(False), "issue_id"].iloc[0]
 
 
-def _lost_sampling_case(tmp_path, value, sample_id="y"):
+def _lost_sampling_case(tmp_path, value, sample_id="y", **kwargs):
     """Lose a sampling-time decision next to an override proposal set to keep.
 
     D2/y is empty, and the current report does not ask for it, because the kept
     override proposal would fill it.
     """
     raw_logs = _moved_scans_case(
-        tmp_path, ("06:01", "a", None), ("06:31", "bad", "y")
+        tmp_path, ("06:01", "a", None), ("06:31", "bad", "y"), **kwargs
     )
     first = _undecided(raw_logs)
     decisions = first.copy()
@@ -4799,6 +4800,17 @@ def test_lost_sorting_of_scans_is_reported_unless_they_are_in_order(tmp_path, da
         "sort_samples_by_time",
         day=day,
     )
+    recordings = [
+        {
+            "source_file": "carwatch_f0_01_20250615.csv",
+            "sampling_time": f"2025-06-15T{time}:00+02:00",
+            "barcode": barcode,
+        }
+        for time, barcode in [("06:00", "101"), ("06:30", "102")]
+    ]
+    decisions.loc[decisions["issue_id"].str.startswith("earlier"), "details"] = (
+        json.dumps({"recordings": recordings})
+    )
 
     if day == "D1":  # Both samples of D1 are in order.
         _assert_quiet(raw_logs, decisions)
@@ -4830,3 +4842,328 @@ def test_decision_without_an_effect_on_its_issue_is_reported(tmp_path, code):
     _, issues, _ = _convert_awakening(raw_logs, decisions, "warn")
     status = issues.set_index("code").at[code, "resolution_status"]
     assert status == "unresolved"
+
+
+def _reported(raw_logs, decisions, match, **kwargs):
+    """Check warn and raise mode and return the warn-mode result."""
+    convert = cw.logs.convert_raw_logs_to_study_manager_summary
+    with pytest.raises(SchemaError, match=match):
+        convert(raw_logs, errors="raise", issue_decisions=decisions, **kwargs)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = convert(raw_logs, errors="warn", issue_decisions=decisions, **kwargs)
+    rejected = [str(w.message) for w in caught if "not applied" in str(w.message)]
+    assert len(rejected) == 1
+    assert re.search(match, rejected[0])
+    return result
+
+
+def _not_reported(raw_logs, decisions, **kwargs):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="raise", issue_decisions=decisions, **kwargs
+        )
+    assert not [w for w in caught if "not applied" in str(w.message)]
+    return result
+
+
+@pytest.mark.parametrize("reregistration", ["keep", "accept"])
+def test_override_of_an_excluded_scan_is_reported(tmp_path, reregistration):
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event("2025-06-15 05:45", ["a", "b"]),
+            _scan_event("2025-06-15 06:00", "a"),
+            _metadata_event("2025-06-15 06:10", ["a", "b"]),
+            _scan_event("2025-06-15 06:30", "bad", "b", barcode="new"),
+        ],
+    )
+    decisions = _undecided(raw_logs)
+    _decide(decisions, "possible_reregistration", reregistration)
+    _decide(
+        decisions,
+        "expected_sample_not_in_active_metadata",
+        "override_expected_sample",
+        "b",
+    )
+
+    if reregistration == "accept":
+        result = _not_reported(raw_logs, decisions)
+        assert result.at["01", ("D1", "b", "barcode")] == "new"
+    else:
+        result = _reported(raw_logs, decisions, "is not part of the results")
+        assert pd.isna(result.at["01", ("D1", "b", "barcode")])
+
+
+@pytest.mark.parametrize("duplicate", ["keep", "accept"])
+def test_override_of_a_discarded_duplicate_is_reported(tmp_path, duplicate):
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event("2025-06-15 05:45", ["a", "b"]),
+            _awakening_event("2025-06-15 05:50"),
+            _scan_event("2025-06-15 06:00", "a"),
+            _scan_event("2025-06-15 06:30", "bad", "a", barcode="new"),
+        ],
+    )
+    decisions = _undecided(raw_logs)
+    _decide(
+        decisions,
+        "expected_sample_not_in_active_metadata",
+        "override_expected_sample",
+        "a",
+    )
+    current = _undecided_issues(raw_logs, decisions)
+    _decide(current, "duplicate_scheduled_sample_events", duplicate)
+    _decide(
+        current,
+        "expected_sample_not_in_active_metadata",
+        "override_expected_sample",
+        "a",
+    )
+    if current["code"].eq("missing_scheduled_sample_event").any():
+        _decide(current, "missing_scheduled_sample_event", "keep")
+
+    _reported(raw_logs, current, "is not part of the results")
+
+
+@pytest.mark.parametrize("mode", ["keep", "accept"])
+def test_date_choice_on_a_day_that_stays_open_is_reported(tmp_path, mode):
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event("2025-06-15 05:55", ["a", "b", "c"], study_days=2),
+            _awakening_event("2025-06-15 05:50"),
+            _scan_event("2025-06-15 06:00", "a", day_expected=1),
+            _scan_event("2025-06-16 06:00", "b", day_expected=1),
+            _awakening_event("2025-06-17 05:50"),
+            _scan_event("2025-06-17 06:00", "a", day_expected=2),
+            _scan_event("2025-06-18 06:00", "c", day_expected=2),
+        ],
+    )
+    decisions = _undecided(raw_logs)
+    _decide(
+        decisions,
+        "multiple_collection_dates",
+        "change",
+        "use_latest_collection_date",
+        day="D1",
+    )
+    # The mapping moves a scan of D2 into D1, so D1 is asked again.
+    mapping = '{"2025-06-17":"D1","2025-06-18":"D2"}'
+    _decide(decisions, "multiple_collection_dates", "change", mapping, day="D2")
+    decisions.loc[decisions["user_decision"].eq(""), "user_decision"] = "keep"
+    # Decide every issue that the decisions so far bring up.
+    for _ in range(2):
+        current = _undecided_issues(raw_logs, decisions)
+        new = current.loc[~current["issue_id"].isin(decisions["issue_id"])].copy()
+        dates = new["code"].eq("multiple_collection_dates")
+        new.loc[dates, "user_decision"] = mode
+        new.loc[~dates, "user_decision"] = "keep"
+        decisions = pd.concat([decisions, new], ignore_index=True)
+    current = decisions.loc[decisions["user_decision"].ne("")]
+
+    if mode == "keep":  # No date is set for D1.
+        convert = cw.logs.convert_raw_logs_to_study_manager_summary
+        with pytest.raises(SchemaError, match="stays open"):
+            convert(raw_logs, errors="raise", issue_decisions=current)
+    else:
+        _not_reported(raw_logs, current)
+
+
+def _ordering_case(tmp_path, other_time, *, other_expected="y", other_file=True):
+    """Return an old override of the scan ``x`` whose issue a change removes."""
+    day_one = [
+        _metadata_event("2025-06-15 05:45", ["a", "y"], study_name="A"),
+        _scan_event("2025-06-15 06:00", "a"),
+        _scan_event("2025-06-15 06:30", "y"),
+        _metadata_event("2025-06-16 05:45", ["a", "y"], study_name="A"),
+        _scan_event("2025-06-16 06:00:00.123", "x", barcode="X"),
+    ]
+    other = _scan_event(f"2025-06-16 {other_time}", other_expected, barcode="Y")
+    registration = _metadata_event("2025-06-17 05:45", ["x", "y"], study_name="B")
+    if other_file:
+        raw_logs = _raw_logs(tmp_path, [*day_one, registration], [other])
+    else:
+        raw_logs = _raw_logs(tmp_path, [*day_one, other, registration])
+    first = _undecided(raw_logs)
+    old = first.loc[first["details"].str.contains('"scheduled_sample":"x"')].copy()
+    old = old.loc[old["code"].eq("expected_sample_not_in_active_metadata")]
+    old["user_decision"] = "override_expected_sample"
+    old["user_decision_value"] = "y"
+    decisions = first.copy()
+    _decide(decisions, *_SECOND_REGISTRATION)
+    current = _undecided_issues(raw_logs, decisions)
+    current["user_decision"] = "keep"
+    _decide(current, *_SECOND_REGISTRATION)
+    return raw_logs, pd.concat([current, old], ignore_index=True)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"other_time": "06:00:00.987"},
+        {"other_time": "06:00:00.123"},
+        {"other_time": "06:00:00.123", "other_file": False},
+        {"other_time": "06:00:00.987", "other_file": False},
+        {"other_time": "06:01:00.123"},
+    ],
+    ids=["sub-second", "equal", "equal-one-file", "sub-second-one-file", "control"],
+)
+def test_another_scan_does_not_hide_a_lost_override(tmp_path, other):
+    raw_logs, decisions = _ordering_case(tmp_path, **other)
+
+    _reported(raw_logs, decisions, r"Submitted 'override_expected_sample' \('y'\)")
+
+
+@pytest.mark.parametrize("other_file", [False, True], ids=["one-file", "two-files"])
+def test_decision_on_another_scan_does_not_replace_an_override(tmp_path, other_file):
+    raw_logs, decisions = _ordering_case(
+        tmp_path, "06:00:00.123", other_expected="bad", other_file=other_file
+    )
+
+    _reported(raw_logs, decisions, r"Submitted 'override_expected_sample' \('y'\)")
+
+
+@pytest.mark.parametrize("date", ["2025-03-30", "2025-10-26"])
+def test_unusable_schedule_time_does_not_fail_the_check(tmp_path, date):
+    # 02:30 does not exist on the first date and exists twice on the second.
+    day = pd.Timestamp(date)
+    before, after = ((day + pd.Timedelta(days=n)).date() for n in (-1, 1))
+    absolute = _metadata_event(f"{after} 05:45", ["x", "y"], study_name="B")
+    absolute[2].update(saliva_times=[], saliva_absolute_times=["02:30", "06:00"])
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event(f"{before} 05:45", ["a", "b"], study_name="A"),
+            _scan_event(f"{before} 06:00", "a"),
+            _scan_event(f"{before} 06:30", "b"),
+            _metadata_event(f"{date} 05:45", ["a", "b"], study_name="A"),
+            _scan_event(f"{date} 06:00", "a", barcode="X"),
+            _scan_event(f"{date} 06:30", "b", barcode="Y"),
+            absolute,
+        ],
+    )
+    convert = cw.logs.convert_raw_logs_to_study_manager_summary
+    options = {"check_compliance": False}
+
+    def issues(decisions):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            report = convert(
+                raw_logs,
+                errors="warn",
+                create_report=True,
+                issue_decisions=decisions,
+                **options,
+            )[1]
+        table = report["issues"].reset_index()
+        table["user_decision"] = ""
+        return table
+
+    first = issues(None)
+    _decide(first, *_SECOND_REGISTRATION)
+    current = issues(first)
+    current["user_decision"] = "keep"
+    _decide(current, *_SECOND_REGISTRATION)
+    old = first.loc[
+        first["code"].eq("missing_scheduled_sample_event") & first["sample_id"].eq("x")
+    ].copy()
+    old["user_decision"], old["user_decision_value"] = "change", "use_default"
+
+    result = _reported(
+        raw_logs,
+        pd.concat([current, old], ignore_index=True),
+        "use_default",
+        **options,
+    )
+
+    assert result.at["01", ("D2", "x", "barcode")] == "X"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        _scan_event("2025-06-15 05:40", "a"),
+        _scan_event("2025-06-15 05:51", "a", day_expected=9),
+    ],
+    ids=["before-registration", "invalid-day"],
+)
+def test_excluded_scans_do_not_reject_a_date_mapping_in_place(tmp_path, extra):
+    events = [
+        _metadata_event("2025-06-15 05:50", ["a", "b"], study_name="A"),
+        _scan_event("2025-06-15 06:00", "a"),
+        _scan_event("2025-06-15 06:30", "b"),
+        _metadata_event("2025-06-16 05:50", ["a", "b"], study_name="A"),
+        _scan_event("2025-06-16 06:00", "a"),
+        _scan_event("2025-06-16 06:30", "b"),
+        _metadata_event("2025-06-17 05:50", ["x", "y"], study_name="B"),
+    ]
+    raw_logs = _raw_logs(tmp_path, sorted([*events, extra], key=lambda e: e[0]))
+    first = _undecided(raw_logs)
+    _decide(first, "multiple_collection_dates", "change", _DATE_MAPPING)
+    decisions = first.copy()
+    decisions["user_decision"] = ""
+    _decide(decisions, *_SECOND_REGISTRATION)
+    current = _undecided_issues(raw_logs, decisions)
+    current["user_decision"] = "accept"
+    _decide(current, *_SECOND_REGISTRATION)
+    old = first.loc[first["code"].eq("multiple_collection_dates")]
+
+    _not_reported(raw_logs, pd.concat([current, old], ignore_index=True))
+
+
+@pytest.mark.parametrize(
+    ("log_date", "value"),
+    [
+        ("2025-06-16", "2025-06-17 06:30"),
+        ("2025-03-30", "2025-03-30 02:30"),
+        ("2025-10-26", "2025-10-26 02:30"),
+    ],
+    ids=["other-date", "nonexistent", "ambiguous"],
+)
+def test_lost_accepted_proposal_with_an_unusable_diary_value_is_quiet(
+    tmp_path, log_date, value
+):
+    raw_logs, decisions = _lost_sampling_case(tmp_path, "accept", day=log_date)
+    date = value[:10]
+    diary = pd.DataFrame(
+        [
+            {
+                "participant": "01",
+                "day": "D2",
+                "date": date,
+                "awakening_time": pd.Timestamp(f"{date} 01:45"),
+                "sampling_time_1": pd.Timestamp(f"{date} 01:50"),
+                "sampling_time_2": pd.Timestamp(value),
+            }
+        ]
+    ).set_index(["participant", "day"])
+
+    _assert_quiet(raw_logs, decisions, diary)
+
+
+def test_each_rejected_decision_has_its_own_warning(tmp_path):
+    raw_logs = _moved_scans_case(tmp_path, ("06:01", "x", None), ("06:02", "y", None))
+    first = _undecided(raw_logs)
+    old = first.loc[first["code"].eq("expected_sample_not_in_active_metadata")].copy()
+    old["user_decision"], old["user_decision_value"] = "override_expected_sample", "a"
+    decisions = first.copy()
+    _decide(decisions, *_SECOND_REGISTRATION)
+    current = _undecided_issues(raw_logs, decisions)
+    current["user_decision"] = "keep"
+    _decide(current, *_SECOND_REGISTRATION)
+    decisions = pd.concat([current, old], ignore_index=True)
+    convert = cw.logs.convert_raw_logs_to_study_manager_summary
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        convert(raw_logs, errors="warn", issue_decisions=decisions)
+
+    messages = [str(w.message) for w in caught if "not applied" in str(w.message)]
+    assert len(messages) == len(old) == 2
+    with pytest.raises(SchemaError) as error:
+        convert(raw_logs, errors="raise", issue_decisions=decisions)
+    for issue_id in old["issue_id"]:
+        assert f"issue_id={issue_id!r}" in str(error.value)

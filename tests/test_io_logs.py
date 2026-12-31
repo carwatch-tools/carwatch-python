@@ -3869,4 +3869,3 @@ def test_drop_day_removes_scans_that_an_accepted_correction_brings_back(tmp_path
     assert not caught
     assert _barcodes(result) == {"D1/a": "101"}
     assert result.filter(like="D2").iloc[0].isna().all()
-

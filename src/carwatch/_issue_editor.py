@@ -53,7 +53,9 @@ class ConversionIssueEditor:
     decision history, including accepted upstream corrections that disappeared
     after a refresh and are still required for a final strict conversion. A
     submitted decision that a refresh did not apply stays in the grid as
-    unresolved, with the reason in the status, until it is changed or cleared.
+    unresolved, with the reason in the status, until it is changed, cleared or
+    replaced. If it is an entered awakening time, the current awakening issue of
+    its day is shown without the prefilled ``accept``.
     """
 
     raw_logs: pd.DataFrame
@@ -164,6 +166,7 @@ class ConversionIssueEditor:
 
         updated_history = _clear_decisions(self._history, deferred_errors)
         refreshed = _preserve_unresolved_decisions(updated_history, refreshed)
+        refreshed = _withdraw_prefilled_accepts(updated_history, refreshed, rejected)
         self._history = _merge_history(updated_history, refreshed)
         self._settled = [key for key in self._rejected if key not in rejected]
         self._rejected = rejected
@@ -551,6 +554,34 @@ def _preserve_unresolved_decisions(
         current.at[row_index, "user_decision_value"] = previous.at[
             issue_id, "user_decision_value"
         ]
+    return normalize_issue_decisions(current)
+
+
+def _withdraw_prefilled_accepts(
+    history: pd.DataFrame,
+    refreshed: pd.DataFrame,
+    rejected: Collection[str],
+) -> pd.DataFrame:
+    """Leave the current issue of a rejected awakening time unresolved.
+
+    Its prefilled ``accept`` would otherwise replace the entered time at the
+    next refresh. Issues in ``history`` keep their decision.
+    """
+    previous = normalize_issue_decisions(history).reset_index()
+    entered = previous.loc[
+        previous["issue_id"].isin(rejected)
+        & previous["code"].eq("missing_awakening_time")
+        & previous["user_decision"].eq("change")
+    ]
+    days = set(zip(entered["participant"], entered["day"]))
+    current = normalize_issue_decisions(refreshed).reset_index()
+    for row_index, row in current.iterrows():
+        if (
+            row["code"] == "missing_awakening_time"
+            and row["issue_id"] not in set(previous["issue_id"])
+            and (row["participant"], row["day"]) in days
+        ):
+            current.loc[row_index, ["user_decision", "user_decision_value"]] = ""
     return normalize_issue_decisions(current)
 
 

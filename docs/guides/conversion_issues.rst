@@ -121,8 +121,10 @@ cannot be applied is reset to **Leave unresolved** and remains visible for
 manual correction; other successfully applied decisions are still hidden. A
 drop, awakening time, or sampling-time patch that was not applied also stays in
 the grid as unresolved, and the status names the reason. Choose **Leave
-unresolved** to clear it, or change the decision, and refresh again. The
-final conversion is always a separate strict call using ``editor.decisions``.
+unresolved** to clear it, or change the decision, and refresh again. After a
+rejected awakening time, the current awakening issue of that day is shown as
+**Leave unresolved** instead of with a prefilled ``accept``, so that only a
+decision you make there replaces your time. The final conversion is always a separate strict call using ``editor.decisions``.
 
 .. figure:: ../images/conversion_issue_editor.png
     :alt: Interactive conversion-issue editor with an issue grid and decision panel

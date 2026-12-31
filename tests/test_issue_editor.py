@@ -1480,6 +1480,69 @@ def test_editor_takes_a_time_on_the_current_issue_instead(tmp_path):
     assert time.strftime("%H:%M") == "05:50"
 
 
+@pytest.mark.parametrize("loaded", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize(
+    "choice",
+    [("accept", "", "05:45"), ("change", "2025-06-16 05:50", "05:50")],
+    ids=["accept", "typed-time"],
+)
+def test_editor_does_not_prefill_the_issue_replacing_a_rejected_time(
+    tmp_path, choice, loaded
+):
+    decision, value, expected = choice
+    raw_logs = _reregistration_case(tmp_path, second_day=("a",))
+    diary = _awakening_diary("2025-06-16 05:45")
+    # The date does not fit D2, so the time cannot be applied there.
+    old = ("missing_awakening_time", "D2", None, "change", "2025-06-18 05:50")
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], diary, from_csv=loaded
+    )
+    editor._refresh_button.click()
+    frame = editor.grid.data
+    awakening = frame["code"].eq("missing_awakening_time") & frame["day"].eq("D2")
+    current = frame.loc[awakening & frame["issue_id"].ne(ids[1]), "issue_id"].item()
+
+    def state():
+        columns = ["issue_id", "user_decision", "user_decision_value"]
+        return [
+            frame[columns].set_index("issue_id").loc[[current, ids[1]]].values.tolist()
+            for frame in (editor.grid.data, editor.decisions.reset_index())
+        ] + [editor._status.value]
+
+    before = state()
+    rows = editor.grid.data.set_index("issue_id")
+    assert rows.at[current, "user_decision"] == ""
+    assert rows.at[ids[1], "user_decision"] == "change"
+    assert "Not applied: " in editor._status.value
+    editor._refresh_button.click()
+    assert state() == before
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="warn",
+        issue_decisions=editor.decisions.loc[
+            lambda frame: frame["issue_id"] != ids[1]
+        ],
+        manual_diary=diary,
+    )
+    assert pd.isna(result.at["01", ("D2", "day", "awakening_time")])
+
+    missing = frame.loc[
+        frame["code"].eq("missing_scheduled_sample_event")
+        & frame["day"].eq("D2")
+        & frame["sample_id"].eq("y"),
+        "issue_id",
+    ].item()
+    _decide_in_widget(editor, missing, "keep")
+    _decide_in_widget(editor, current, decision, value)
+    editor._refresh_button.click()
+
+    assert ids[1] not in set(editor.grid.data["issue_id"])
+    assert current not in set(editor.grid.data["issue_id"])
+    result = _strict(raw_logs, editor, diary)
+    time = result.at["01", ("D2", "day", "awakening_time")]
+    assert time.strftime("%H:%M") == expected
+
+
 def test_editor_keeps_a_sampling_time_patch_that_was_not_applied(tmp_path):
     path = tmp_path / "carwatch_demo_01_20250616.csv"
     path.write_text(

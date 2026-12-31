@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped participant, day, or sample then remained in the converted results,
   also with `errors="raise"`. This affects 1.0.0 and 1.0.1. Recheck results made
   with drop decisions: convert again and compare, or check that everything you
-  dropped is missing from the results.
+  dropped is missing from the results. A drop now also removes scans of its day
+  that were left out until another correction, such as accepting a
+  re-registration, was accepted.
 - Such a drop on a changed or removed issue is not applied, and now raises with
   `errors="raise"` and warns with `errors="warn"`, if its participant, day, or
   sample is not part of the results, if the day belongs to a registration that a

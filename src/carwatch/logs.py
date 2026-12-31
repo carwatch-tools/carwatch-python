@@ -437,7 +437,10 @@ def convert_raw_logs_to_study_manager_summary(
     Another submitted correction can also change or remove the issue that
     carries a drop, so that its ``issue_id`` is not reproduced. The drop is
     then applied from the ``participant``, ``day``, and ``sample_id`` of the
-    submitted row, so keep these columns unchanged. Such a drop is not applied
+    submitted row, so keep these columns unchanged. This includes scans of that
+    day that were left out until the correction was accepted. For example, if
+    accepting a re-registration brings back scans of day 2, an older
+    ``drop_day`` on day 2 removes them too. Such a drop is not applied
     if its participant, day, or sample is not part of the results, if the day
     belongs to a registration that a re-registration or collection-date
     decision moved data into or out of (this covers all days of that
@@ -2533,8 +2536,9 @@ def _lost_drop_conflict(
             return "another submitted decision assigns a scan to this sample"
     if target[:2] in report.moved_days:
         return (
-            "another submitted decision moves data into or out of this day, so the "
-            "day may no longer hold the data the drop was chosen for"
+            "another submitted decision moves data into or out of this day's "
+            "registration, so the day may no longer hold the data the drop was "
+            "chosen for"
         )
     return None
 

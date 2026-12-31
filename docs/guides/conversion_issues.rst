@@ -52,7 +52,10 @@ Decision fields
     re-registration or collection-date decision moved there.
 
     A drop also takes effect when another submitted correction changes or
-    removes the issue that carries it. Such a drop is not applied if its
+    removes the issue that carries it. This includes scans of that day that
+    were left out until the correction was accepted. For example, if accepting
+    a re-registration brings back scans of day 2, an older ``drop_day`` on day
+    2 removes them too. Such a drop is not applied if its
     participant, day, or sample is not part of the results, if the day belongs
     to a registration that a re-registration or collection-date decision moved
     data into or out of (this covers all days of that registration), or, for

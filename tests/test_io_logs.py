@@ -3333,7 +3333,7 @@ def test_lost_drop_day_does_not_remove_data_moved_by_another_decision(tmp_path):
         cw.logs.convert_raw_logs_to_study_manager_summary(
             raw_logs, errors="raise", issue_decisions=decisions
         )
-    with pytest.warns(UserWarning, match="moves data into or out of this day"):
+    with pytest.warns(UserWarning, match="into or out of this day's registration"):
         result, report = cw.logs.convert_raw_logs_to_study_manager_summary(
             raw_logs, errors="warn", create_report=True, issue_decisions=decisions
         )
@@ -3845,3 +3845,28 @@ def test_accepted_drop_day_proposal_ends_with_its_anomaly(tmp_path):
 
     assert _barcodes(result) == {"D1/b": "102", "D2/a": "201"}
     assert rejected == []
+
+
+def test_drop_day_removes_scans_that_an_accepted_correction_brings_back(tmp_path):
+    raw_logs = _raw_logs(
+        tmp_path,
+        [
+            _metadata_event("2025-06-15 05:55", ["a", "b"], study_days=2),
+            _awakening_event("2025-06-15 05:58"),
+            _scan_event("2025-06-15 06:00", "a", barcode="101"),
+            _metadata_event("2025-06-16 05:55", ["a", "b"], study_days=2),
+            _scan_event("2025-06-16 06:00", "a", barcode="201", day_expected=2),
+        ],
+    )
+    decisions = _undecided(raw_logs)
+    _decide(decisions, "possible_reregistration", "accept")
+    accepted, _ = _convert(raw_logs, decisions)
+    assert _barcodes(accepted) == {"D1/a": "101", "D2/a": "201"}
+
+    _decide(decisions, "missing_awakening_time", "drop_day", day="D2")
+    result, caught = _convert(raw_logs, decisions)
+
+    assert not caught
+    assert _barcodes(result) == {"D1/a": "101"}
+    assert result.filter(like="D2").iloc[0].isna().all()
+

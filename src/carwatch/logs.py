@@ -365,8 +365,8 @@ def convert_raw_logs_to_study_manager_summary(
     ------
     carwatch.exceptions.SchemaError
         If input schemas are invalid or an unresolved anomaly is encountered
-        with ``errors="raise"``, including a submitted drop that cannot be
-        applied.
+        with ``errors="raise"``, including a submitted drop or awakening time
+        that cannot be applied.
     ValueError
         If issue decisions, parameter values, diary timestamps, or fallback
         schedules are invalid.
@@ -385,8 +385,9 @@ def convert_raw_logs_to_study_manager_summary(
       ``details`` contains machine-readable JSON, and ``issue_id`` is the stable
       key used during reconversion. ``resolution_status`` is ``unresolved``
       when no submitted decision was applied, ``resolved`` when the matching
-      issue ID had an explicit submitted decision, and ``superseded`` when a
-      broader submitted decision such as dropping its day or participant
+      issue ID had an explicit submitted decision or an awakening time
+      submitted for an earlier ID of the issue was applied, and
+      ``superseded`` when a broader submitted decision such as dropping its day or participant
       already covers the issue. A prefilled ``user_decision="accept"`` remains
       advisory while the status is ``unresolved``.
 
@@ -473,6 +474,24 @@ def convert_raw_logs_to_study_manager_summary(
       ``sort_samples_by_time`` to assign complete scan events chronologically
       to the registered sample positions. Sampling time, barcode, recorded
       sample, and source provenance move together.
+
+    Another submitted correction can also change or remove a
+    ``missing_awakening_time`` issue, so that its ``issue_id`` is not
+    reproduced. A ``change`` decision (typed time or
+    ``use_manual_diary_awakening_time``) is then applied to the ``participant``
+    and ``day`` of the submitted row if the day has no awakening time after all
+    corrections and the date of the time matches the collection date of the
+    day. It is not applied if the participant or day is not part of the
+    results, the day already has an awakening time, the dates differ, the day
+    has no collection date and the date of the time is that of another day, the
+    submitted rows give different times, or, for the diary time, a
+    re-registration or collection-date decision moved data into or out of the
+    day's registration. In these cases ``errors="raise"`` raises, and
+    ``errors="warn"`` warns and keeps the data. A submitted drop of the day or
+    participant takes precedence. An accepted
+    ``use_manual_diary_awakening_time`` proposal is not applied to a changed
+    issue; if the day then has no awakening time and no issue of the report
+    asks for one, this raises or warns as well.
 
     Diary actions require the exact participant/day/position cell and fail
     explicitly if it is absent. Raw timestamps, barcodes, source files, and
@@ -2294,10 +2313,11 @@ def _apply_issue_decisions(
     report: ConversionReport,
 ) -> pd.DataFrame:
     lost_drops = report.unreproduced_drops()
+    lost_awakenings = report.unreproduced_awakening_decisions()
     selected = issues.reset_index().loc[
         lambda frame: frame["user_decision"].fillna("").ne("")
     ]
-    if selected.empty:
+    if selected.empty and not lost_awakenings:
         return summary
     result = summary.copy()
     dropped_participants: set[str] = set()
@@ -2475,15 +2495,24 @@ def _apply_issue_decisions(
                 f"date: participant={participant!r}, day={day!r}, "
                 f"awakening_time={timestamp!s}, collection_date={current_date!s}."
             )
-        awakening_type = "manual_diary" if use_diary else "manual_override"
-        for variable, value in [
-            ("date", timestamp.normalize()),
-            ("awakening_time", timestamp),
-            ("awakening_type", awakening_type),
-        ]:
-            column = (day, _DAY_SAMPLE, variable)
-            result[column] = result[column].astype(object)
-            result.at[participant, column] = value
+        _set_awakening_time(
+            result,
+            participant=participant,
+            day=day,
+            timestamp=timestamp,
+            use_diary=use_diary,
+        )
+    _apply_lost_awakening_decisions(
+        result,
+        lost_awakenings,
+        schedule=schedule,
+        dropped_participants=dropped_participants,
+        dropped_days=dropped_days,
+        manual_diary=manual_diary,
+        timezone=timezone,
+        errors=errors,
+        report=report,
+    )
     for participant, row, use_manual_diary in patches:
         day = str(row["day"])
         sample_id = str(row["sample_id"])
@@ -2566,6 +2595,189 @@ def _reject_drop(
     if errors == "raise":
         raise SchemaError(message)
     warnings.warn(message, UserWarning, stacklevel=4)
+
+
+def _set_awakening_time(
+    result: pd.DataFrame,
+    *,
+    participant: str,
+    day: str,
+    timestamp: pd.Timestamp,
+    use_diary: bool,
+) -> None:
+    for variable, value in [
+        ("date", timestamp.normalize()),
+        ("awakening_time", timestamp),
+        ("awakening_type", "manual_diary" if use_diary else "manual_override"),
+    ]:
+        column = (day, _DAY_SAMPLE, variable)
+        result[column] = result[column].astype(object)
+        result.at[participant, column] = value
+
+
+def _apply_lost_awakening_decisions(
+    result: pd.DataFrame,
+    lost: list,
+    *,
+    schedule: pd.DataFrame,
+    dropped_participants: set[str],
+    dropped_days: set[tuple[str, str]],
+    manual_diary: pd.DataFrame | None,
+    timezone,
+    errors: str,
+    report: ConversionReport,
+) -> None:
+    """Apply or reject awakening times whose issue was not reproduced.
+
+    A time entered with ``change`` is applied to its day if that is safe. An
+    accepted proposal is never applied, but reported if its day still has no
+    awakening time and no issue of the report asks for one.
+    """
+    entered: dict[tuple[str, str], set[str]] = {}
+    for decision, context in lost:
+        participant = str(context["participant"])
+        if participant == "__cohort__" or context.get("day") is None:
+            raise ValueError(
+                "A manual awakening-time change requires participant and day context."
+            )
+        values = entered.setdefault((participant, str(context["day"])), set())
+        if decision == "change":
+            values.add(decision.value)
+
+    for (participant, day), values in sorted(entered.items()):
+        if participant in dropped_participants or (participant, day) in dropped_days:
+            continue
+        in_results = bool(
+            (
+                schedule["participant"].astype(str).eq(participant)
+                & schedule["day"].astype(str).eq(day)
+            ).any()
+        )
+        current = (
+            result.at[participant, (day, _DAY_SAMPLE, "awakening_time")]
+            if in_results
+            else pd.NaT
+        )
+        if not values:
+            if (
+                in_results
+                and pd.isna(current)
+                and not report.awakening_issues(participant, day)
+            ):
+                _reject_awakening_time(
+                    "use_manual_diary_awakening_time",
+                    participant,
+                    day,
+                    "an accepted proposal is not applied once its issue has changed, "
+                    "and the day has no awakening time",
+                    errors=errors,
+                )
+            continue
+
+        value = ", ".join(sorted(values))
+        reason = None
+        timestamp = None
+        use_diary = value == "use_manual_diary_awakening_time"
+        if not in_results:
+            reason = "the results contain no such participant or day"
+        elif len(values) > 1:
+            reason = "the submitted decisions give different awakening times"
+        else:
+            if not use_diary:
+                timestamp = _parse_manual_awakening_time(
+                    value, timezone=timezone, participant=participant, day=day
+                )
+            if pd.notna(current):
+                awakening_type = result.at[
+                    participant, (day, _DAY_SAMPLE, "awakening_type")
+                ]
+                if awakening_type in {"manual_diary", "manual_override"}:
+                    if use_diary:
+                        timestamp = _diary_patch_timestamp(
+                            manual_diary,
+                            participant=participant,
+                            day=day,
+                            column="awakening_time",
+                            timezone=timezone,
+                        )
+                    # Another submitted decision already set this very time.
+                    if timestamp == current:
+                        continue
+                reason = f"the day already has the awakening time {current!s}"
+            elif use_diary and (participant, day) in report.moved_days:
+                reason = (
+                    "another submitted decision moves data into or out of this day's "
+                    "registration, so the diary row of this day may not belong to it"
+                )
+            else:
+                if use_diary:
+                    timestamp = _diary_patch_timestamp(
+                        manual_diary,
+                        participant=participant,
+                        day=day,
+                        column="awakening_time",
+                        timezone=timezone,
+                    )
+                reason = _awakening_date_conflict(
+                    result, participant=participant, day=day, timestamp=timestamp
+                )
+        if reason is not None:
+            _reject_awakening_time(value, participant, day, reason, errors=errors)
+            continue
+        _set_awakening_time(
+            result,
+            participant=participant,
+            day=day,
+            timestamp=timestamp,
+            use_diary=use_diary,
+        )
+        for issue in report.awakening_issues(participant, day):
+            issue["resolution_status"] = "resolved"
+            issue["user_decision"] = "change"
+            issue["user_decision_value"] = value
+
+
+def _awakening_date_conflict(
+    result: pd.DataFrame,
+    *,
+    participant: str,
+    day: str,
+    timestamp: pd.Timestamp,
+) -> str | None:
+    """Explain why an awakening date does not fit the day it was entered for."""
+    collection_date = result.at[participant, (day, _DAY_SAMPLE, "date")]
+    if pd.notna(collection_date):
+        if timestamp.normalize() == collection_date.normalize():
+            return None
+        return f"its date does not match the collection date {collection_date!s}"
+    for other in _days(result):
+        other_date = result.at[participant, (other, _DAY_SAMPLE, "date")]
+        if pd.notna(other_date) and timestamp.normalize() == other_date.normalize():
+            return (
+                "the day has no collection date, and the date of the time is the "
+                f"collection date of day {other!r}"
+            )
+    return None
+
+
+def _reject_awakening_time(
+    value: str,
+    participant: str,
+    day: str,
+    reason: str,
+    *,
+    errors: str,
+) -> None:
+    """Raise or warn about a submitted awakening time that is not applied."""
+    message = (
+        f"Submitted awakening time {value!r} was not applied: "
+        f"participant={participant!r}, day={day!r}: {reason}. Set the time on an "
+        "issue of the current report or clear the decision. If no suitable issue "
+        "is left, set the time in the results after conversion."
+    )
+    if errors == "raise":
+        raise SchemaError(message)
+    warnings.warn(message, UserWarning, stacklevel=5)
 
 
 def _parse_manual_awakening_time(

@@ -240,6 +240,11 @@ class ConversionReport:
         if explicit_decision:
             self._encountered_decisions.add(issue_id)
         decision = explicit_decision or self._covering_drop(participant, day, sample_id)
+        # A submitted awakening time of this day whose issue ID changed. It is
+        # applied or rejected later, so the issue must not fail the conversion.
+        pending = IssueDecision()
+        if not decision and code == "missing_awakening_time":
+            pending = self._pending_awakening_time(participant, day)
         if explicit_decision:
             resolution_status = "resolved"
         elif decision:
@@ -265,7 +270,44 @@ class ConversionReport:
                 "user_decision_value": explicit_decision.value,
             }
         )
-        return decision
+        return decision or pending
+
+    def _pending_awakening_time(
+        self, participant: str, day: str | None
+    ) -> IssueDecision:
+        """Return a submitted awakening time of another issue ID for this day."""
+        for issue_id, context in self.decision_contexts.items():
+            if (
+                self.decisions[issue_id] == "change"
+                and context.get("code") == "missing_awakening_time"
+                and context.get("participant") == participant
+                and context.get("day") == day
+            ):
+                return self.decisions[issue_id]
+        return IssueDecision()
+
+    def unreproduced_awakening_decisions(
+        self,
+    ) -> list[tuple[IssueDecision, dict[str, Any]]]:
+        """Return awakening-time decisions whose issue was not reproduced."""
+        self.validate_decisions_encountered()
+        return [
+            (decision, self.decision_contexts[issue_id])
+            for issue_id, decision in sorted(self.decisions.items())
+            if decision in {"accept", "change"}
+            and self.decision_contexts[issue_id].get("code") == "missing_awakening_time"
+            and issue_id not in self._encountered_decisions
+        ]
+
+    def awakening_issues(self, participant: str, day: str) -> list[dict[str, Any]]:
+        """Return the reported missing-awakening issues of one participant day."""
+        return [
+            issue
+            for issue in self.issues
+            if issue["code"] == "missing_awakening_time"
+            and issue["participant"] == participant
+            and issue["day"] == day
+        ]
 
     def _covering_drop(
         self, participant: str, day: str | None, sample_id: str | None
@@ -724,8 +766,10 @@ def _can_supersede(
     upstream_code = str(upstream.get("code", ""))
     if upstream_code in {"ambiguous_protocol_order", "cyclic_protocol_order"}:
         return decision == "accept"
-    if stale_is_drop:
-        return _can_change_drop_issue(
+    # Drops and awakening times are applied or rejected from the submitted row,
+    # so every correction that can change their issue ID has to be accepted.
+    if stale_is_drop or stale_code == "missing_awakening_time":
+        return _can_change_issue_id(
             upstream_code,
             decision,
             same_day=upstream.get("day") == stale.get("day"),
@@ -754,7 +798,6 @@ def _can_supersede(
             "expected_sample_not_in_active_metadata",
             "duplicate_scheduled_sample_events",
             "non_increasing_sampling_times",
-            "missing_awakening_time",
             "missing_scheduled_sample_event",
         }
     return (
@@ -768,14 +811,14 @@ def _can_supersede(
     )
 
 
-def _can_change_drop_issue(
+def _can_change_issue_id(
     upstream_code: str,
     decision: IssueDecision,
     *,
     same_day: bool,
     stale_code: str,
 ) -> bool:
-    """Whether a correction can change the ID of an issue that carries a drop."""
+    """Whether a correction can change the ID of a drop or awakening-time issue."""
     if upstream_code == "expected_sample_not_in_active_metadata":
         return (
             same_day

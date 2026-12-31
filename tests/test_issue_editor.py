@@ -9,7 +9,13 @@ import carwatch as cw
 from carwatch import _issue_editor
 from carwatch._conversion_report import ConversionReport
 from carwatch.exceptions import SchemaError
-from tests.test_io_logs import _epoch_ms, _log_line, _study_metadata
+from tests.test_io_logs import (
+    _awakening_diary,
+    _epoch_ms,
+    _log_line,
+    _reregistration_case,
+    _study_metadata,
+)
 
 
 def _editor_data(tmp_path):
@@ -1323,3 +1329,335 @@ def _final_times(raw_logs, editor, diary, day):
 
 def _local(date, time):
     return pd.Timestamp(f"{date} {time}", tz="Europe/Berlin")
+
+
+_REREGISTRATION = (
+    "possible_reregistration",
+    None,
+    None,
+    "change",
+    '{"registration": 2}',
+)
+_DIARY_AWAKENING = "use_manual_diary_awakening_time"
+_REJECTED_CASES = {
+    "typed-time": (
+        {"app_awakening": True},
+        ("missing_awakening_time", "D2", None, "change", "2025-06-16 05:50"),
+        None,
+    ),
+    "diary-change": (
+        {},
+        ("missing_awakening_time", "D2", None, "change", _DIARY_AWAKENING),
+        "2025-06-16 05:45",
+    ),
+    "diary-accept": ({}, None, "2025-06-16 05:45"),
+    "drop-day": (
+        {},
+        ("missing_awakening_time", "D2", None, "drop_day", ""),
+        None,
+    ),
+    "drop-sample": (
+        {},
+        ("missing_scheduled_sample_event", "D2", "x", "drop_sample", ""),
+        None,
+    ),
+}
+
+
+def _find_issue_id(issues, code, day=None, sample_id=None):
+    frame = issues.reset_index()
+    mask = frame["code"].eq(code)
+    if day is not None:
+        mask &= frame["day"].eq(day)
+    if sample_id is not None:
+        mask &= frame["sample_id"].eq(sample_id)
+    return str(frame.loc[mask.fillna(False), "issue_id"].iloc[0])
+
+
+def _decide_in_widget(editor, issue_id, decision, value=""):
+    editor._select_issue(issue_id)
+    editor._decision.value = decision
+    if value:
+        editor._value.value = value
+
+
+def _editor_with_decisions(tmp_path, raw_logs, decisions, diary, *, from_csv):
+    """Return an editor holding decisions made in the grid or in a CSV file."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, report = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True
+        )
+    issues = report["issues"]
+    ids = [_find_issue_id(issues, *target[:3]) for target in decisions]
+    if from_csv:
+        flat = issues.reset_index()
+        for issue_id, (*_, decision, value) in zip(ids, decisions):
+            row = flat["issue_id"].eq(issue_id)
+            flat.loc[row, "user_decision"] = decision
+            flat.loc[row, "user_decision_value"] = value
+        flat.to_csv(tmp_path / "issues.csv", index=False)
+        issues = cw.logs.load_conversion_issue_report(tmp_path / "issues.csv")
+    editor = cw.logs.interactive_conversion_issue_report(
+        raw_logs, issues, manual_diary=diary
+    )
+    if not from_csv:
+        for issue_id, (*_, decision, value) in zip(ids, decisions):
+            _decide_in_widget(editor, issue_id, decision, value)
+    return editor, ids
+
+
+def _strict(raw_logs, editor, diary):
+    return cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs, errors="raise", issue_decisions=editor.decisions, manual_diary=diary
+    )
+
+
+@pytest.mark.parametrize("from_csv", [False, True])
+@pytest.mark.parametrize("name", sorted(_REJECTED_CASES))
+def test_editor_keeps_a_decision_that_was_not_applied(tmp_path, name, from_csv):
+    case, target, diary_time = _REJECTED_CASES[name]
+    raw_logs = _reregistration_case(tmp_path, **case)
+    diary = None if diary_time is None else _awakening_diary(diary_time)
+    decisions = [_REREGISTRATION, *([target] if target else [])]
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, decisions, diary, from_csv=from_csv
+    )
+    # The prefilled accept of the D2 awakening issue needs no edit.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        first = cw.logs.convert_raw_logs_to_study_manager_summary(
+            raw_logs, errors="warn", create_report=True
+        )[1]["issues"]
+    rejected = ids[1] if target else _find_issue_id(first, "missing_awakening_time", "D2")
+
+    editor._refresh_button.click()
+
+    # Refreshing again must not hide or clear the row.
+    for _ in range(2):
+        assert editor.grid.data["issue_id"].tolist() == [rejected]
+        row = editor.grid.data.iloc[0]
+        assert row["resolution_status"] == "unresolved"
+        assert row["user_decision"] == (target[3] if target else "accept")
+        assert "<b>1</b> unresolved issue<br>" in editor._status.value
+        assert "Not applied: " in editor._status.value
+        assert editor._selected_issue_id == rejected
+        editor._refresh_button.click()
+    with pytest.raises(SchemaError, match="not applied"):
+        _strict(raw_logs, editor, diary)
+
+    _decide_in_widget(editor, rejected, "")
+    editor._refresh_button.click()
+
+    assert editor.grid.data.empty
+    assert editor._status.value == "<b>0</b> unresolved issues"
+    _strict(raw_logs, editor, diary)
+
+
+def test_editor_takes_a_time_on_the_current_issue_instead(tmp_path):
+    raw_logs = _reregistration_case(tmp_path, second_day=("a",))
+    old = ("missing_awakening_time", "D2", None, "change", "2025-06-17 05:50")
+    missing = ("missing_scheduled_sample_event", "D2", "y", "keep", "")
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], None, from_csv=False
+    )
+    editor._refresh_button.click()
+    rows = editor.grid.data.set_index("issue_id")
+    current = rows.loc[rows["code"].eq(missing[0]) & rows["day"].eq("D2")].index[0]
+    _decide_in_widget(editor, current, "keep")
+    new = rows.loc[
+        rows["code"].eq(old[0]) & rows["day"].eq("D2") & (rows.index != ids[1])
+    ].index[0]
+    assert ids[1] in rows.index
+
+    _decide_in_widget(editor, new, "change", "2025-06-16 05:50")
+    editor._refresh_button.click()
+
+    assert ids[1] not in set(editor.grid.data["issue_id"])
+    assert "No longer reported as not applied" in editor._status.value
+    result = _strict(raw_logs, editor, None)
+    time = result.loc["01", ("D2", "day", "awakening_time")]
+    assert time.strftime("%H:%M") == "05:50"
+
+
+@pytest.mark.parametrize("loaded", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize(
+    "choice",
+    [("accept", "", "05:45"), ("change", "2025-06-16 05:50", "05:50")],
+    ids=["accept", "typed-time"],
+)
+def test_editor_does_not_prefill_the_issue_replacing_a_rejected_time(
+    tmp_path, choice, loaded
+):
+    decision, value, expected = choice
+    raw_logs = _reregistration_case(tmp_path, second_day=("a",))
+    diary = _awakening_diary("2025-06-16 05:45")
+    # The date does not fit D2, so the time cannot be applied there.
+    old = ("missing_awakening_time", "D2", None, "change", "2025-06-18 05:50")
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], diary, from_csv=loaded
+    )
+    editor._refresh_button.click()
+    frame = editor.grid.data
+    awakening = frame["code"].eq("missing_awakening_time") & frame["day"].eq("D2")
+    current = frame.loc[awakening & frame["issue_id"].ne(ids[1]), "issue_id"].item()
+
+    def state():
+        columns = ["issue_id", "user_decision", "user_decision_value"]
+        return [
+            frame[columns].set_index("issue_id").loc[[current, ids[1]]].values.tolist()
+            for frame in (editor.grid.data, editor.decisions.reset_index())
+        ] + [editor._status.value]
+
+    before = state()
+    rows = editor.grid.data.set_index("issue_id")
+    assert rows.at[current, "user_decision"] == ""
+    assert rows.at[ids[1], "user_decision"] == "change"
+    assert "Not applied: " in editor._status.value
+    editor._refresh_button.click()
+    assert state() == before
+    result = cw.logs.convert_raw_logs_to_study_manager_summary(
+        raw_logs,
+        errors="warn",
+        issue_decisions=editor.decisions.loc[
+            lambda frame: frame["issue_id"] != ids[1]
+        ],
+        manual_diary=diary,
+    )
+    assert pd.isna(result.at["01", ("D2", "day", "awakening_time")])
+
+    missing = frame.loc[
+        frame["code"].eq("missing_scheduled_sample_event")
+        & frame["day"].eq("D2")
+        & frame["sample_id"].eq("y"),
+        "issue_id",
+    ].item()
+    _decide_in_widget(editor, missing, "keep")
+    _decide_in_widget(editor, current, decision, value)
+    editor._refresh_button.click()
+
+    assert ids[1] not in set(editor.grid.data["issue_id"])
+    assert current not in set(editor.grid.data["issue_id"])
+    result = _strict(raw_logs, editor, diary)
+    time = result.at["01", ("D2", "day", "awakening_time")]
+    assert time.strftime("%H:%M") == expected
+
+
+def _one_missing_sample(tmp_path, *, awakening=False):
+    path = tmp_path / "carwatch_demo_01_20250616.csv"
+    path.write_text(
+        _log_line(
+            _epoch_ms("2025-06-16 05:45"),
+            "study_metadata",
+            _study_metadata(["a", "b"]),
+        )
+        + _log_line(
+            _epoch_ms("2025-06-16 06:00"),
+            "barcode_scanned",
+            {"sample_expected": "a", "sample_scanned": "a"},
+        )
+    )
+    if awakening:
+        with path.open("a") as file:
+            file.write(
+                _log_line(
+                    _epoch_ms("2025-06-16 05:50"), "spontaneous_awakening", {}
+                )
+            )
+    return cw.io.load_raw_logs([path])
+
+
+def test_editor_keeps_a_sampling_time_patch_that_was_not_applied(tmp_path):
+    raw_logs = _one_missing_sample(tmp_path)
+    patch = ("missing_scheduled_sample_event", "D1", "b", "change", "use_default")
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [patch], None, from_csv=False
+    )
+
+    editor._refresh_button.click()
+
+    rows = editor.grid.data.set_index("issue_id")
+    assert rows.loc[ids[0], "resolution_status"] == "unresolved"
+    assert rows.loc[ids[0], "user_decision_value"] == "use_default"
+    assert "without an awakening time" in editor._status.value
+
+
+def _unusable_diaries():
+    diary = _awakening_diary("2025-06-16 05:45")
+    return {
+        "no-diary": None,
+        "no-row": _awakening_diary("2025-06-15 05:45", day="D1"),
+        "empty-cell": diary.assign(awakening_time=pd.NaT),
+    }
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize(
+    "choice",
+    [("change", _DIARY_AWAKENING), ("accept", "")],
+    ids=["change", "accept"],
+)
+@pytest.mark.parametrize("diary_name", sorted(_unusable_diaries()))
+def test_editor_keeps_a_rejected_row_switched_to_an_unusable_diary_time(
+    tmp_path, diary_name, choice, from_csv
+):
+    diary = _unusable_diaries()[diary_name]
+    raw_logs = _reregistration_case(tmp_path)
+    old = ("missing_awakening_time", "D2", None, "change", "2025-06-17 05:50")
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [_REREGISTRATION, old], diary, from_csv=from_csv
+    )
+    editor._refresh_button.click()
+    assert "does not match" in editor._status.value
+
+    _decide_in_widget(editor, ids[1], *choice)
+    assert "does not match" not in editor._status.value
+
+    for _ in range(2):
+        editor._refresh_button.click()
+        rows = editor.grid.data.set_index("issue_id")
+        assert rows.at[ids[1], "resolution_status"] == "unresolved"
+        assert tuple(rows.loc[ids[1], ["user_decision", "user_decision_value"]]) == (
+            choice
+        )
+        assert "Not applied: " in editor._status.value
+        assert "awakening_time" in editor._status.value
+
+    _decide_in_widget(editor, ids[1], "")
+    editor._refresh_button.click()
+
+    assert editor.grid.data.empty
+    result = _strict(raw_logs, editor, diary)
+    assert pd.isna(result.at["01", ("D2", "day", "awakening_time")])
+
+
+@pytest.mark.parametrize("from_csv", [False, True], ids=["memory", "csv"])
+@pytest.mark.parametrize("diary_name", sorted(_unusable_diaries()))
+def test_editor_keeps_an_entered_diary_sampling_time_without_a_value(
+    tmp_path, diary_name, from_csv
+):
+    diary = _unusable_diaries()[diary_name]
+    raw_logs = _one_missing_sample(tmp_path, awakening=True)
+    patch = (
+        "missing_scheduled_sample_event",
+        "D1",
+        "b",
+        "change",
+        "use_manual_diary_sampling_time",
+    )
+    editor, ids = _editor_with_decisions(
+        tmp_path, raw_logs, [patch], diary, from_csv=from_csv
+    )
+
+    for _ in range(2):
+        editor._refresh_button.click()
+        rows = editor.grid.data.set_index("issue_id")
+        assert rows.at[ids[0], "user_decision_value"] == patch[4]
+        assert "Not applied: " in editor._status.value
+        assert "sampling_time_2" in editor._status.value
+
+    _decide_in_widget(editor, ids[0], "keep")
+    editor._refresh_button.click()
+
+    assert "Not applied" not in editor._status.value
+    _strict(raw_logs, editor, diary)

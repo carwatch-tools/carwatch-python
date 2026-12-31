@@ -117,6 +117,7 @@ def build_registration_model(
         events,
         registrations=registrations,
         protocol=protocol,
+        report=report,
     )
 
     events["_registration"] = events["_config"].map(slot_by_config)
@@ -434,6 +435,7 @@ def _apply_registration_overrides(
     *,
     registrations: list[RegistrationRecord],
     protocol: tuple[RegistrationConfig, ...],
+    report: ConversionReport | None,
 ) -> None:
     starts = events.index[events["_registration_override_start"].astype(bool)]
     if starts.empty:
@@ -523,6 +525,19 @@ def _apply_registration_overrides(
                     )
             events.at[event_index, "_config"] = target_config
             events.at[event_index, "_registration_unresolved"] = False
+
+        if report is not None:
+            # Scans and awakenings decide which awakening each day shows, so
+            # every day of both registrations can change.
+            moved_registrations = {
+                protocol.index(source_config) + 1,
+                target_registration,
+            }
+            report.moved_days |= {
+                (participant, day)
+                for (registration, _), day in _canonical_days(protocol).items()
+                if registration in moved_registrations
+            }
 
         next_observed_registration += 1
         events.loc[segment_indices, "_observed_registration"] = (
